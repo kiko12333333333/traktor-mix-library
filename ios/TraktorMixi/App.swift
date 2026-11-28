@@ -1,6 +1,7 @@
 import AVFoundation
 import AudioToolbox
 import Combine
+import MediaToolbox
 import SwiftUI
 
 private let releaseURL = URL(
@@ -65,66 +66,92 @@ private final class NativeAudioPlayer: ObservableObject {
     @Published private(set) var bassBoostEnabled = false
     @Published private(set) var errorMessage: String?
     @Published var bassStrength = 1.0 {
-        didSet { updateBassGraph() }
+        didSet { bassProcessor.set(enabled: bassBoostEnabled, strength: bassStrength) }
     }
 
-    private let engine = AVAudioEngine()
-    private let playerNode = AVAudioPlayerNode()
-    private let dryMixer = AVAudioMixerNode()
-    private let bassMixer = AVAudioMixerNode()
-    private let subMixer = AVAudioMixerNode()
-    private let sumMixer = AVAudioMixerNode()
-    private let bassFilter = AVAudioUnitEQ(numberOfBands: 1)
-    private let bassGain = AVAudioUnitEQ(numberOfBands: 0)
-    private let subFilter = AVAudioUnitEQ(numberOfBands: 1)
-    private let subGain = AVAudioUnitEQ(numberOfBands: 0)
-    private let outputGain = AVAudioUnitEQ(numberOfBands: 0)
-    private let limiter: AVAudioUnitEffect = {
-        var description = AudioComponentDescription()
-        description.componentType = kAudioUnitType_Effect
-        description.componentSubType = kAudioUnitSubType_PeakLimiter
-        description.componentManufacturer = kAudioUnitManufacturer_Apple
-        return AVAudioUnitEffect(audioComponentDescription: description)
-    }()
-    private var audioFile: AVAudioFile?
-    private var graphFormat: AVAudioFormat?
-    private var currentTask: Task<Void, Error>?
+    private let bassProcessor = StreamBassProcessor()
+    private var player: AVPlayer?
+    private var playerItem: AVPlayerItem?
+    private var audioTap: MTAudioProcessingTap?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var activePlaybackRequest = UUID()
 
     init() {
         configureAudioSession()
-        buildAudioGraph()
     }
 
     func play(_ track: Track) async throws {
-        currentTask?.cancel()
-        currentTask = Task { @MainActor in
-            isLoading = true
-            defer { isLoading = false }
-            do {
-                let fileURL = try await cachedAudioURL(for: track)
-                try Task.checkCancellation()
-                try schedule(fileURL: fileURL, startingAt: 0)
-                playerNode.play()
-                isPlaying = true
-                errorMessage = nil
-            } catch is CancellationError {
-                return
-            } catch {
-                throw error
+        let requestID = UUID()
+        activePlaybackRequest = requestID
+        isLoading = true
+        defer {
+            if activePlaybackRequest == requestID {
+                isLoading = false
             }
         }
-        try await currentTask?.value
+        stopCurrentItem()
+
+        do {
+            let asset = AVURLAsset(url: track.url)
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard activePlaybackRequest == requestID else { throw CancellationError() }
+            guard let audioTrack = audioTracks.first else {
+                throw NSError(
+                    domain: "TraktorMixi",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Plik nie zawiera ścieżki audio."]
+                )
+            }
+
+            let item = AVPlayerItem(asset: asset)
+            let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
+            let tap = try makeStreamingBassTap(for: bassProcessor)
+            parameters.audioTapProcessor = tap
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = [parameters]
+            item.audioMix = mix
+
+            playerItem = item
+            audioTap = tap
+            let streamingPlayer = AVPlayer(playerItem: item)
+            player = streamingPlayer
+            itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                guard item.status == .failed else { return }
+                let message = item.error?.localizedDescription ?? "Nie udało się odtworzyć strumienia audio."
+                Task { @MainActor in
+                    self?.isPlaying = false
+                    self?.isLoading = false
+                    self?.errorMessage = message
+                }
+            }
+
+            let assetDuration = try await asset.load(.duration)
+            guard activePlaybackRequest == requestID else { throw CancellationError() }
+            let seconds = CMTimeGetSeconds(assetDuration)
+            duration = seconds.isFinite && seconds > 0 ? seconds : 0
+            currentTime = 0
+            try AVAudioSession.sharedInstance().setActive(true)
+            streamingPlayer.play()
+            isPlaying = true
+            errorMessage = nil
+        } catch {
+            if activePlaybackRequest == requestID {
+                stopCurrentItem()
+                isPlaying = false
+            }
+            throw error
+        }
     }
 
     func togglePlayback() {
-        guard audioFile != nil else { return }
+        guard let player else { return }
         if isPlaying {
-            playerNode.pause()
+            player.pause()
             isPlaying = false
         } else {
             do {
-                try startEngineIfNeeded()
-                playerNode.play()
+                try AVAudioSession.sharedInstance().setActive(true)
+                player.play()
                 isPlaying = true
                 errorMessage = nil
             } catch {
@@ -135,32 +162,24 @@ private final class NativeAudioPlayer: ObservableObject {
 
     func setBassBoost(enabled: Bool) {
         bassBoostEnabled = enabled
-        updateBassGraph()
+        bassProcessor.set(enabled: enabled, strength: bassStrength)
     }
 
     func seek(to time: TimeInterval) {
-        guard let audioFile else { return }
-        let wasPlaying = isPlaying
-        let safeTime = min(max(0, time), duration)
-        do {
-            try schedule(fileURL: audioFile.url, startingAt: safeTime)
-            if wasPlaying {
-                playerNode.play()
-                isPlaying = true
-            }
-        } catch {
-            isPlaying = false
-        }
+        guard let player else { return }
+        let safeTime = duration > 0 ? min(max(0, time), duration) : max(0, time)
+        player.seek(to: CMTime(seconds: safeTime, preferredTimescale: 600))
+        currentTime = safeTime
     }
 
     func refreshTime() {
-        guard isPlaying,
-              let nodeTime = playerNode.lastRenderTime,
-              let playerTime = playerNode.playerTime(forNodeTime: nodeTime) else { return }
-        currentTime = min(
-            duration,
-            max(0, Double(playerTime.sampleTime) / playerTime.sampleRate)
-        )
+        guard let player else { return }
+        let seconds = CMTimeGetSeconds(player.currentTime())
+        if seconds.isFinite {
+            currentTime = max(0, seconds)
+        }
+        isPlaying = player.timeControlStatus == .playing
+        isLoading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
     }
 
     private func configureAudioSession() {
@@ -172,166 +191,131 @@ private final class NativeAudioPlayer: ObservableObject {
         }
     }
 
-    private func buildAudioGraph() {
-        engine.attach(playerNode)
-        engine.attach(dryMixer)
-        engine.attach(bassFilter)
-        engine.attach(bassGain)
-        engine.attach(bassMixer)
-        engine.attach(subFilter)
-        engine.attach(subGain)
-        engine.attach(subMixer)
-        engine.attach(sumMixer)
-        engine.attach(outputGain)
-        engine.attach(limiter)
+    private func stopCurrentItem() {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        player?.pause()
+        player?.replaceCurrentItem(with: nil)
+        playerItem?.cancelPendingSeeks()
+        player = nil
+        playerItem = nil
+        audioTap = nil
+        isPlaying = false
+        currentTime = 0
+        duration = 0
+    }
+}
 
-        bassFilter.bands[0].filterType = .lowPass
-        bassFilter.bands[0].frequency = 320
-        bassFilter.bands[0].bandwidth = 1
-        subFilter.bands[0].filterType = .lowPass
-        subFilter.bands[0].frequency = 120
-        subFilter.bands[0].bandwidth = 1
+private final class StreamBassProcessor {
+    private let settingsLock = NSLock()
+    private var enabled = false
+    private var strength: Float = 1
+    private var sampleRate: Double = 44_100
+    private var channelCount = 2
+    private var low320: [Float] = []
+    private var low120: [Float] = []
+    private var supportsFloat32 = false
 
-        limiter.auAudioUnit.parameterTree?
-            .parameter(withAddress: AUParameterAddress(kLimiterParam_AttackTime))?.value = 0.001
-        limiter.auAudioUnit.parameterTree?
-            .parameter(withAddress: AUParameterAddress(kLimiterParam_DecayTime))?.value = 0.05
-
-        updateBassGraph()
+    func set(enabled: Bool, strength: Double) {
+        settingsLock.lock()
+        self.enabled = enabled
+        self.strength = Float(min(max(strength, 0), 1.5))
+        settingsLock.unlock()
     }
 
-    private func updateBassGraph() {
-        guard bassFilter.bands.count == 1, subFilter.bands.count == 1 else { return }
-        guard bassBoostEnabled else {
-            bassFilter.bypass = true
-            subFilter.bypass = true
-            bassGain.bypass = true
-            subGain.bypass = true
-            outputGain.bypass = true
-            limiter.bypass = true
-            bassMixer.outputVolume = 0
-            subMixer.outputVolume = 0
-            sumMixer.outputVolume = 1
-            return
-        }
-        bassFilter.bypass = false
-        subFilter.bypass = false
-        bassGain.bypass = false
-        subGain.bypass = false
-        let amount = Float(min(max(bassStrength, 0), 1.5))
-        guard amount > 0 else {
-            bassFilter.bypass = true
-            subFilter.bypass = true
-            bassGain.bypass = true
-            subGain.bypass = true
-            outputGain.bypass = true
-            limiter.bypass = true
-            bassMixer.outputVolume = 0
-            subMixer.outputVolume = 0
-            return
-        }
-        outputGain.bypass = false
-        limiter.bypass = false
-        bassGain.globalGain = 20 * log10(4.5 * amount)
-        subGain.globalGain = 20 * log10(1.6 * amount)
-        outputGain.globalGain = 20 * log10(1.6)
-        bassMixer.outputVolume = 1
-        subMixer.outputVolume = 1
-        sumMixer.outputVolume = 1
+    func prepare(format: AudioStreamBasicDescription) {
+        sampleRate = format.mSampleRate
+        channelCount = max(1, Int(format.mChannelsPerFrame))
+        supportsFloat32 = format.mFormatID == kAudioFormatLinearPCM
+            && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+            && format.mBitsPerChannel == 32
+        low320 = Array(repeating: 0, count: channelCount)
+        low120 = Array(repeating: 0, count: channelCount)
     }
 
-    private func startEngineIfNeeded() throws {
-        if !engine.isRunning {
-            try AVAudioSession.sharedInstance().setActive(true)
-            try engine.start()
-        }
-    }
+    func process(_ audioBuffers: UnsafeMutableAudioBufferListPointer) {
+        settingsLock.lock()
+        let isEnabled = enabled
+        let amount = strength
+        settingsLock.unlock()
+        guard supportsFloat32, isEnabled, amount > 0, sampleRate > 0 else { return }
 
-    private func connectAudioGraph(format: AVAudioFormat) {
-        if let graphFormat,
-           graphFormat.sampleRate == format.sampleRate,
-           graphFormat.channelCount == format.channelCount,
-           graphFormat.commonFormat == format.commonFormat,
-           graphFormat.isInterleaved == format.isInterleaved {
-            return
-        }
-
-        engine.stop()
-        [
-            playerNode,
-            dryMixer,
-            bassFilter,
-            bassGain,
-            bassMixer,
-            subFilter,
-            subGain,
-            subMixer,
-            sumMixer,
-            outputGain,
-            limiter,
-        ].forEach { engine.disconnectNodeOutput($0) }
-
-        engine.connect(playerNode, to: dryMixer, format: format)
-        engine.connect(playerNode, to: bassFilter, format: format)
-        engine.connect(playerNode, to: subFilter, format: format)
-        engine.connect(bassFilter, to: bassGain, format: format)
-        engine.connect(bassGain, to: bassMixer, format: format)
-        engine.connect(subFilter, to: subGain, format: format)
-        engine.connect(subGain, to: subMixer, format: format)
-        engine.connect(dryMixer, to: sumMixer, format: format)
-        engine.connect(bassMixer, to: sumMixer, format: format)
-        engine.connect(subMixer, to: sumMixer, format: format)
-        engine.connect(sumMixer, to: outputGain, format: format)
-        engine.connect(outputGain, to: limiter, format: format)
-        engine.connect(limiter, to: engine.mainMixerNode, format: format)
-        graphFormat = format
-    }
-
-    private func schedule(fileURL: URL, startingAt time: TimeInterval) throws {
-        playerNode.stop()
-        let file = try AVAudioFile(forReading: fileURL)
-        audioFile = file
-        duration = Double(file.length) / file.processingFormat.sampleRate
-        currentTime = min(max(0, time), duration)
-        connectAudioGraph(format: file.processingFormat)
-        try startEngineIfNeeded()
-
-        let startFrame = AVAudioFramePosition(currentTime * file.processingFormat.sampleRate)
-        let frameCount = AVAudioFrameCount(max(0, file.length - startFrame))
-        guard frameCount > 0 else {
-            currentTime = 0
-            return
-        }
-        playerNode.scheduleSegment(
-            file,
-            startingFrame: startFrame,
-            frameCount: frameCount,
-            at: nil
-        ) { [weak self] in
-            Task { @MainActor in
-                self?.isPlaying = false
-                self?.currentTime = self?.duration ?? 0
+        let alpha320 = Float(1 - exp(-2 * Double.pi * 320 / sampleRate))
+        let alpha120 = Float(1 - exp(-2 * Double.pi * 120 / sampleRate))
+        let isInterleaved = audioBuffers.count == 1 && audioBuffers[0].mNumberChannels > 1
+        for (bufferIndex, buffer) in audioBuffers.enumerated() {
+            guard let data = buffer.mData else { continue }
+            let sampleCount = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+            let samples = data.assumingMemoryBound(to: Float.self)
+            for sampleIndex in 0..<sampleCount {
+                let channel = isInterleaved ? sampleIndex % channelCount : min(bufferIndex, channelCount - 1)
+                let input = samples[sampleIndex].isFinite ? samples[sampleIndex] : 0
+                low320[channel] += alpha320 * (input - low320[channel])
+                low120[channel] += alpha120 * (input - low120[channel])
+                let boosted = (input + low320[channel] * 4.5 * amount + low120[channel] * 1.6 * amount) * 1.6
+                samples[sampleIndex] = Self.softLimit(boosted)
             }
         }
     }
 
-    private func cachedAudioURL(for track: Track) async throws -> URL {
-        let cacheDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("tracks", isDirectory: true)
-        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
-        let destination = cacheDirectory.appendingPathComponent(track.filename)
-        if FileManager.default.fileExists(atPath: destination.path) {
-            return destination
-        }
-        let (temporaryURL, response) = try await URLSession.shared.download(from: track.url)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200..<300).contains(httpResponse.statusCode) else {
-            throw URLError(.badServerResponse)
-        }
-        try Task.checkCancellation()
-        try FileManager.default.moveItem(at: temporaryURL, to: destination)
-        return destination
+    private static func softLimit(_ sample: Float) -> Float {
+        let knee: Float = 0.82
+        let magnitude = abs(sample)
+        guard magnitude > knee else { return sample }
+        let limited = knee + (1 - knee) * tanh((magnitude - knee) / (1 - knee))
+        return sample.sign == .minus ? -limited : limited
     }
+}
+
+private func makeStreamingBassTap(for processor: StreamBassProcessor) throws -> MTAudioProcessingTap {
+    let retainedProcessor = Unmanaged.passRetained(processor).toOpaque()
+    var callbacks = MTAudioProcessingTapCallbacks(
+        version: kMTAudioProcessingTapCallbacksVersion_0,
+        clientInfo: retainedProcessor,
+        init: { _, clientInfo, storageOut in
+            storageOut.pointee = clientInfo
+        },
+        finalize: { tap in
+            Unmanaged<StreamBassProcessor>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).release()
+        },
+        prepare: { tap, _, format in
+            let processor = Unmanaged<StreamBassProcessor>
+                .fromOpaque(MTAudioProcessingTapGetStorage(tap))
+                .takeUnretainedValue()
+            processor.prepare(format: format.pointee)
+        },
+        unprepare: nil,
+        process: { tap, numberFrames, _, bufferList, framesOut, flagsOut in
+            let status = MTAudioProcessingTapGetSourceAudio(
+                tap,
+                numberFrames,
+                bufferList,
+                flagsOut,
+                nil,
+                framesOut
+            )
+            guard status == noErr else {
+                framesOut.pointee = 0
+                return
+            }
+            let processor = Unmanaged<StreamBassProcessor>
+                .fromOpaque(MTAudioProcessingTapGetStorage(tap))
+                .takeUnretainedValue()
+            processor.process(UnsafeMutableAudioBufferListPointer(bufferList))
+        }
+    )
+    var tap: MTAudioProcessingTap?
+    let status = MTAudioProcessingTapCreate(
+        kCFAllocatorDefault,
+        &callbacks,
+        kMTAudioProcessingTapCreationFlag_PreEffects,
+        &tap
+    )
+    guard status == noErr, let tap else {
+        Unmanaged<StreamBassProcessor>.fromOpaque(retainedProcessor).release()
+        throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+    }
+    return tap
 }
 
 @MainActor
@@ -555,7 +539,7 @@ private struct PlayerView: View {
                     Text(model.currentTrack?.title ?? "Wybierz utwór")
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
-                    Text(model.audioPlayer.isLoading ? "Pobieranie MP3…" : "Oryginalny plik MP3")
+                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : "Strumień MP3")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
