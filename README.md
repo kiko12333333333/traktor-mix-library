@@ -12,9 +12,11 @@ Jedno repozytorium zawiera stronę pobierania, wydania oraz kod aplikacji Window
 
 ## iPhone
 
-Otwórz stronę GitHub Pages w Safari i wybierz **Udostępnij → Dodaj do ekranu początkowego**. PWA streamuje pliki MP3 z GitHub Releases i nie wymaga App Store ani konta Apple Developer.
+`iphone/` to wcześniejsza PWA. Otwórz stronę GitHub Pages w Safari i wybierz **Udostępnij → Dodaj do ekranu początkowego**.
 
-Ograniczenia iOS: PWA nie udostępnia natywnego interfejsu CarPlay. Odtwarzanie przez Bluetooth korzysta ze zwykłego wyjścia audio iPhone’a. Bass boost wymaga CORS dla plików audio; jeśli źródło go nie udostępnia, przycisk efektu zostaje wyłączony, a bezpośredni streaming nadal działa.
+Natywny prototyp audio iOS znajduje się w `ios/`. Odtwarza oryginalne MP3 pobierane z GitHub Release `v1` przez AVAudioEngine i implementuje osobne tory dry, low-pass 320 Hz i low-pass 120 Hz. Poziom 100% używa wzmocnień z Windowsowego miksu Rust; suwak dochodzi do 150%, z kompresorem/limiterem na wyjściu. Przy wyłączonym Bass Boost filtry oraz limiter są bypassowane.
+
+GitHub Actions buduje bezpodpisany plik IPA na macOS po zmianie `ios/` lub ręcznym uruchomieniu workflow. Aby zainstalować go na iPhonie, trzeba podpisać IPA własnym Apple ID, np. Sideloadly; darmowy podpis jest tymczasowy. Nie ma jeszcze testu odsłuchu na fizycznym iPhonie, więc siłę efektu trzeba porównać na urządzeniu.
 
 ## Android
 
