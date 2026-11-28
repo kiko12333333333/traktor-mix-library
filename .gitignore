@@ -1,0 +1,17 @@
+/target
+android/build/
+android/base.apk
+android/resources.arsc
+android/unsigned.apk
+android/aligned.apk
+android/shot*.png
+android/ollie.keystore
+android/__pycache__/
+android/*.idsig
+android/*.apk
+dist/*.exe
+dist/*.apk
+android/compose-player/.gradle/
+android/compose-player/.kotlin/
+android/compose-player/**/build/
+android/compose-player/local.properties
