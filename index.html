@@ -3,29 +3,515 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>Traktor Mix Library</title>
+  <meta name="theme-color" content="#090b0a">
+  <meta name="description" content="Traktor Mix Library — pobierz odtwarzacz na Windows lub Androida. 61 utworów streamowanych bezpośrednio z GitHub.">
+  <title>Traktor Mix Library — pobierz odtwarzacz</title>
   <style>
-    :root{--green:#1ed760;--bg:#0b0b0c;--panel:#181818}
-    *{box-sizing:border-box} body{margin:0;background:var(--bg);color:#fff;font:16px Arial,sans-serif}
-    main{min-height:100vh;display:grid;place-items:center;padding:28px;background:linear-gradient(135deg,#121212,#090909)}
-    .card{width:min(600px,94vw);text-align:center;background:var(--panel);border-radius:18px;padding:44px 30px;box-shadow:0 20px 60px #0008}
-    .mark{width:76px;height:76px;margin:0 auto 22px;border-radius:50%;display:grid;place-items:center;background:var(--green);color:#08110a}
-    h1{font-size:42px;margin:0 0 10px}.meta{color:#b3b3b3;margin-bottom:28px}
-    .downloads{display:flex;justify-content:center;gap:12px;flex-wrap:wrap}
-    .download{display:inline-flex;align-items:center;gap:10px;background:var(--green);color:#07110a;text-decoration:none;font-weight:800;border-radius:999px;padding:16px 28px;font-size:18px}
-    .download.android{background:#242824;color:#fff;border:1px solid #444}
-    .download:hover{transform:scale(1.03);filter:brightness(1.08)}
-    .download:active{transform:scale(.98)}
-    .footer{margin-top:22px;color:#8c8c8c;font-size:13px}
+    :root {
+      color-scheme: dark;
+      --bg: #090b0a;
+      --surface: #111512;
+      --surface-raised: #171d19;
+      --line: rgba(222, 255, 231, .1);
+      --text: #f3f7f3;
+      --muted: #9ba69e;
+      --green: #b7ff5a;
+      --mint: #58e6a3;
+      --content: 1120px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { min-width: 320px; background: var(--bg); }
+
+    body {
+      margin: 0;
+      color: var(--text);
+      background:
+        radial-gradient(ellipse at 82% 15%, rgba(52, 126, 87, .18), transparent 34rem),
+        radial-gradient(ellipse at 8% 68%, rgba(87, 107, 40, .12), transparent 30rem),
+        var(--bg);
+      font: 16px/1.5 Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    a { color: inherit; }
+
+    .page {
+      position: relative;
+      min-height: 100svh;
+      overflow: hidden;
+      isolation: isolate;
+    }
+
+    .ambient {
+      position: absolute;
+      z-index: -1;
+      top: -24rem;
+      left: 50%;
+      width: 68rem;
+      height: 58rem;
+      border-radius: 50%;
+      background: conic-gradient(from 25deg, transparent 0 16%, rgba(183, 255, 90, .14) 25%, rgba(88, 230, 163, .08) 39%, transparent 58% 100%);
+      filter: blur(85px);
+      opacity: .8;
+      transform: translateX(-50%);
+      animation: orbit 28s linear infinite;
+      pointer-events: none;
+    }
+
+    .shell {
+      width: min(var(--content), calc(100% - 48px));
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 84px;
+      border-bottom: 1px solid var(--line);
+    }
+
+    .brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      font-size: 15px;
+      font-weight: 720;
+      letter-spacing: -.025em;
+    }
+
+    .brand-mark {
+      display: grid;
+      width: 36px;
+      height: 36px;
+      place-items: center;
+      border: 1px solid rgba(183, 255, 90, .34);
+      border-radius: 12px;
+      color: var(--green);
+      background: rgba(183, 255, 90, .08);
+    }
+
+    .brand-mark svg { width: 19px; height: 19px; }
+
+    .header-link {
+      color: var(--muted);
+      font-size: 13px;
+      text-decoration: none;
+      transition: color .2s ease;
+    }
+
+    .header-link:hover { color: var(--text); }
+
+    main { padding: 78px 0 56px; }
+
+    .hero {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(280px, .75fr);
+      align-items: center;
+      gap: clamp(36px, 8vw, 104px);
+      padding: 44px 0 78px;
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin: 0 0 23px;
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: .13em;
+      text-transform: uppercase;
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 16px rgba(183, 255, 90, .75);
+      animation: pulse 2s ease-in-out infinite;
+    }
+
+    h1 {
+      max-width: 680px;
+      margin: 0;
+      font-size: clamp(48px, 7vw, 82px);
+      font-weight: 760;
+      line-height: .99;
+      letter-spacing: -.075em;
+    }
+
+    h1 span {
+      color: transparent;
+      background: linear-gradient(100deg, var(--green), var(--mint) 76%);
+      -webkit-background-clip: text;
+      background-clip: text;
+    }
+
+    .intro {
+      max-width: 530px;
+      margin: 24px 0 0;
+      color: #b5c0b8;
+      font-size: clamp(16px, 1.8vw, 19px);
+      line-height: 1.65;
+    }
+
+    .track-count {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      margin-top: 29px;
+      padding: 8px 12px;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      color: #d3ddd5;
+      background: rgba(255, 255, 255, .025);
+      font-size: 12px;
+    }
+
+    .track-count svg { width: 15px; height: 15px; color: var(--green); }
+
+    .visual {
+      position: relative;
+      display: grid;
+      min-height: 330px;
+      place-items: center;
+    }
+
+    .visual-ring {
+      position: absolute;
+      width: min(100%, 340px);
+      aspect-ratio: 1;
+      border: 1px solid rgba(183, 255, 90, .12);
+      border-radius: 50%;
+      animation: ring 7s ease-in-out infinite;
+    }
+
+    .visual-ring::before,
+    .visual-ring::after {
+      position: absolute;
+      content: "";
+      border: 1px solid rgba(183, 255, 90, .09);
+      border-radius: 50%;
+      inset: 9%;
+    }
+
+    .visual-ring::after { inset: 20%; }
+
+    .disc {
+      position: relative;
+      display: grid;
+      width: 218px;
+      aspect-ratio: 1;
+      place-items: center;
+      overflow: hidden;
+      border: 1px solid rgba(235, 255, 228, .19);
+      border-radius: 50%;
+      background:
+        radial-gradient(circle at center, #d6ff90 0 4%, #253020 4.5% 10%, transparent 10.5%),
+        repeating-radial-gradient(circle at center, #151a16 0 4px, #1d241e 5px 7px, #0d100e 8px 11px);
+      box-shadow: 0 0 90px rgba(88, 230, 163, .13);
+      animation: spin 18s linear infinite;
+    }
+
+    .disc::before {
+      position: absolute;
+      width: 48%;
+      height: 48%;
+      border: 1px solid rgba(183, 255, 90, .25);
+      border-radius: 50%;
+      content: "";
+    }
+
+    .disc-note {
+      z-index: 1;
+      display: grid;
+      width: 47px;
+      height: 47px;
+      place-items: center;
+      border-radius: 50%;
+      color: #14200f;
+      background: var(--green);
+    }
+
+    .disc-note svg { width: 20px; height: 20px; }
+
+    .equalizer {
+      position: absolute;
+      right: 3%;
+      bottom: 11%;
+      left: 3%;
+      display: flex;
+      height: 52px;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      opacity: .82;
+    }
+
+    .equalizer i {
+      width: 4px;
+      height: var(--bar);
+      border-radius: 9px;
+      background: linear-gradient(0deg, var(--mint), var(--green));
+      transform-origin: center;
+      animation: equalize var(--speed) ease-in-out infinite alternate;
+      animation-delay: var(--delay);
+    }
+
+    .downloads { padding: 37px; border: 1px solid var(--line); border-radius: 24px; background: rgba(17, 21, 18, .86); }
+
+    .section-heading {
+      display: flex;
+      align-items: end;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 25px;
+    }
+
+    h2 {
+      margin: 0;
+      font-size: clamp(23px, 3vw, 31px);
+      letter-spacing: -.05em;
+    }
+
+    .section-heading p { margin: 5px 0 0; color: var(--muted); font-size: 13px; }
+
+    .platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 15px; }
+
+    .platform {
+      display: flex;
+      min-height: 168px;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 22px;
+      border: 1px solid var(--line);
+      border-radius: 17px;
+      background: var(--surface);
+      transition: border-color .2s ease, background .2s ease, transform .2s ease;
+    }
+
+    .platform:hover {
+      transform: translateY(-3px);
+      border-color: rgba(183, 255, 90, .32);
+      background: var(--surface-raised);
+    }
+
+    .platform-top { display: flex; width: 100%; align-items: center; justify-content: space-between; }
+
+    .platform-icon {
+      display: grid;
+      width: 39px;
+      height: 39px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      color: var(--green);
+      background: rgba(183, 255, 90, .06);
+    }
+
+    .platform-icon svg { width: 20px; height: 20px; }
+
+    .version {
+      color: var(--muted);
+      font-size: 11px;
+      letter-spacing: .04em;
+    }
+
+    .platform h3 { margin: 19px 0 2px; font-size: 17px; letter-spacing: -.02em; }
+    .platform p { margin: 0; color: var(--muted); font-size: 12px; }
+
+    .download {
+      display: inline-flex;
+      min-height: 44px;
+      align-items: center;
+      justify-content: center;
+      gap: 9px;
+      margin-top: auto;
+      padding: 0 15px;
+      border: 1px solid rgba(183, 255, 90, .25);
+      border-radius: 11px;
+      color: #10160b;
+      background: var(--green);
+      font-size: 13px;
+      font-weight: 750;
+      text-decoration: none;
+      transition: background .2s ease, transform .2s ease;
+    }
+
+    .download:hover { transform: translateY(-1px); background: #d0ff8d; }
+    .download:active { transform: translateY(1px); }
+    .download svg { width: 16px; height: 16px; }
+
+    .details {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 1px;
+      margin-top: 17px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      background: var(--line);
+    }
+
+    .detail { padding: 17px 19px; background: #101411; }
+    .detail strong { display: block; font-size: 12px; font-weight: 650; }
+    .detail span { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+
+    footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 25px 0 30px;
+      color: #818d84;
+      font-size: 11px;
+    }
+
+    footer a { color: #b4c0b6; text-decoration-color: rgba(180, 192, 182, .35); text-underline-offset: 3px; }
+    footer a:hover { color: var(--green); }
+
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @keyframes orbit { to { transform: translateX(-50%) rotate(360deg); } }
+    @keyframes pulse { 50% { opacity: .45; transform: scale(.8); } }
+    @keyframes ring { 50% { transform: scale(1.035); opacity: .65; } }
+    @keyframes equalize { to { transform: scaleY(.26); opacity: .5; } }
+
+    @media (max-width: 760px) {
+      .shell { width: min(100% - 36px, 560px); }
+      header { min-height: 70px; }
+      main { padding-top: 34px; }
+      .hero { grid-template-columns: 1fr; gap: 10px; padding: 38px 0 43px; }
+      h1 { max-width: 560px; font-size: clamp(49px, 12vw, 72px); }
+      .intro { max-width: 490px; }
+      .visual { min-height: 240px; }
+      .visual-ring { width: 235px; }
+      .disc { width: 158px; }
+      .equalizer { bottom: 0; }
+      .downloads { padding: 24px; }
+    }
+
+    @media (max-width: 520px) {
+      .shell { width: calc(100% - 32px); }
+      .brand { gap: 9px; font-size: 13px; }
+      .brand-mark { width: 33px; height: 33px; }
+      .header-link { font-size: 11px; }
+      main { padding-top: 20px; }
+      .hero { padding-top: 29px; }
+      .eyebrow { margin-bottom: 17px; font-size: 10px; }
+      .intro { margin-top: 18px; font-size: 15px; }
+      .track-count { margin-top: 22px; }
+      .section-heading { align-items: flex-start; flex-direction: column; gap: 5px; }
+      .downloads { padding: 19px; border-radius: 19px; }
+      .platforms { grid-template-columns: 1fr; }
+      .platform { min-height: 155px; padding: 18px; }
+      .details { grid-template-columns: 1fr; }
+      .detail { padding: 13px 16px; }
+      footer { flex-direction: column; gap: 7px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        scroll-behavior: auto !important;
+        animation-duration: .01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: .01ms !important;
+      }
+    }
   </style>
 </head>
-<body><main><section class="card">
-  <div class="mark" aria-hidden="true"><svg width="35" height="35" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v12.2a3.5 3.5 0 1 1-2-3.16V7.2l10-2.5v10.5a3.5 3.5 0 1 1-2-3.16V3.5L12 5z"/></svg></div>
-  <h1>Traktor Mix Library</h1>
-  <div class="meta">61 utworów • streaming z GitHub • PC: automatyczne audio i płynne miksy • telefon: automatyczny wybór kanałów</div>
-  <div class="downloads">
-    <a class="download" href="https://raw.githubusercontent.com/kiko12333333333/traktor-mix-library/refs/heads/main/TraktorMixPlayer.exe?v=1.2.0-20261128" download>Pobierz Windows</a>
-    <a class="download android" href="https://raw.githubusercontent.com/kiko12333333333/traktor-mix-library/refs/heads/main/TraktorMixAndroid.apk?v=1.4" download>Pobierz Android APK</a>
+<body>
+  <div class="page">
+    <div class="ambient" aria-hidden="true"></div>
+    <header class="shell">
+      <a class="brand" href="#" aria-label="Traktor Mix Library — strona główna">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M9 18V5l11-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" stroke="currentColor" stroke-width="2"/><circle cx="17" cy="16" r="3" stroke="currentColor" stroke-width="2"/></svg>
+        </span>
+        <span>TRAKTOR <span style="color:var(--green)">MIX LIBRARY</span></span>
+      </a>
+      <a class="header-link" href="https://github.com/kiko12333333333/traktor-mix-player">Kod źródłowy <span aria-hidden="true">↗</span></a>
+    </header>
+
+    <main class="shell">
+      <section class="hero" aria-labelledby="hero-title">
+        <div>
+          <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> Twoja muzyka. Twój miks.</p>
+          <h1 id="hero-title">Odpal set.<br><span>Reszta płynie.</span></h1>
+          <p class="intro">Prosty odtwarzacz do vix, bassów i miksów. Wybierz wersję na swój sprzęt i puść muzykę.</p>
+          <div class="track-count">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 19V5m4 14V9m4 10V3m4 16v-8m4 8V7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            61 utworów w bibliotece
+          </div>
+        </div>
+        <div class="visual" aria-hidden="true">
+          <div class="visual-ring"></div>
+          <div class="disc"><div class="disc-note"><svg viewBox="0 0 24 24" fill="none"><path d="M9 18V5l11-2v13" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" stroke="currentColor" stroke-width="2.2"/><circle cx="17" cy="16" r="3" stroke="currentColor" stroke-width="2.2"/></svg></div></div>
+          <div class="equalizer">
+            <i style="--bar:18px;--speed:.72s;--delay:-.1s"></i><i style="--bar:30px;--speed:.9s;--delay:-.4s"></i>
+            <i style="--bar:23px;--speed:.64s;--delay:-.2s"></i><i style="--bar:42px;--speed:1s;--delay:-.7s"></i>
+            <i style="--bar:28px;--speed:.8s;--delay:-.35s"></i><i style="--bar:48px;--speed:.95s;--delay:-.15s"></i>
+            <i style="--bar:34px;--speed:.7s;--delay:-.5s"></i><i style="--bar:21px;--speed:1.05s;--delay:-.6s"></i>
+            <i style="--bar:40px;--speed:.74s;--delay:-.25s"></i><i style="--bar:26px;--speed:.88s;--delay:-.55s"></i>
+            <i style="--bar:46px;--speed:.68s;--delay:-.3s"></i><i style="--bar:25px;--speed:.98s;--delay:-.8s"></i>
+            <i style="--bar:36px;--speed:.76s;--delay:-.45s"></i><i style="--bar:19px;--speed:.91s;--delay:-.2s"></i>
+            <i style="--bar:31px;--speed:.7s;--delay:-.65s"></i>
+          </div>
+        </div>
+      </section>
+
+      <section class="downloads" aria-labelledby="download-title">
+        <div class="section-heading">
+          <div>
+            <h2 id="download-title">Wybierz swoją wersję</h2>
+            <p>Instalujesz raz. Muzyka leci prosto z GitHub.</p>
+          </div>
+        </div>
+        <div class="platforms">
+          <article class="platform">
+            <div class="platform-top">
+              <span class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" stroke-width="1.8"/><path d="M8 21h8m-4-4v4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <span class="version">WINDOWS · 1.2.0</span>
+            </div>
+            <h3>Komputer</h3>
+            <p>Płynne przejścia DJ i automatyczne audio.</p>
+            <a class="download" href="https://raw.githubusercontent.com/kiko12333333333/traktor-mix-library/refs/heads/main/TraktorMixPlayer.exe?v=1.2.0-20261128" download>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v3h14v-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Pobierz na Windows
+            </a>
+          </article>
+          <article class="platform">
+            <div class="platform-top">
+              <span class="platform-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none"><rect x="6" y="2.5" width="12" height="19" rx="2.5" stroke="currentColor" stroke-width="1.8"/><path d="M10 5h4m-3 13.5h2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+              </span>
+              <span class="version">ANDROID · 1.3</span>
+            </div>
+            <h3>Telefon</h3>
+            <p>Bluetooth, Android Auto i automatyczny dobór kanałów.</p>
+            <a class="download" href="https://raw.githubusercontent.com/kiko12333333333/traktor-mix-library/refs/heads/main/TraktorMixAndroid.apk?v=1.4" download>
+              <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 3v12m0 0 4-4m-4 4-4-4M5 17v3h14v-3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              Pobierz APK
+            </a>
+          </article>
+        </div>
+        <div class="details" aria-label="Informacje o odtwarzaczu">
+          <div class="detail"><strong>Streaming z GitHub</strong><span>Utwory odtwarzane bez pobierania całej biblioteki.</span></div>
+          <div class="detail"><strong>Automatyczne audio</strong><span>Wyjście dopasowane do podłączonego sprzętu.</span></div>
+          <div class="detail"><strong>Otwarty kod</strong><span><a href="https://github.com/kiko12333333333/traktor-mix-player">Zobacz projekt na GitHub ↗</a></span></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="shell">
+      <span>Traktor Mix Library</span>
+      <span>Windows i Android · Muzyka streamowana bezpośrednio z GitHub</span>
+    </footer>
   </div>
-  <div class="footer">Windows i Android • MP3 są odtwarzane bezpośrednio z GitHub bez zapisu na dysku</div>
-</section></main></body></html>
+</body>
+</html>
