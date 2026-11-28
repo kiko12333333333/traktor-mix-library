@@ -15,9 +15,6 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.session.LibraryResult
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaLibraryService
@@ -72,20 +69,7 @@ class PlayerService : MediaLibraryService() {
                 5_000,
             )
             .build()
-        val renderersFactory = object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: android.content.Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean,
-            ): AudioSink = DefaultAudioSink.Builder(context)
-                .setAudioProcessorChain(
-                    DefaultAudioSink.DefaultAudioProcessorChain(headphoneMonoProcessor),
-                )
-                .setEnableFloatOutput(enableFloatOutput)
-                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                .build()
-        }
-        player = ExoPlayer.Builder(this, renderersFactory)
+        player = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
             .build()
             .apply {
@@ -239,14 +223,16 @@ class PlayerService : MediaLibraryService() {
                     loadCatalogValue { tracks ->
                         val preferences = getSharedPreferences(PREFERENCES, MODE_PRIVATE)
                         val savedTrack = preferences.getString(KEY_TRACK, null)
-                        val selectedIndex = tracks.indexOfFirst { it.filename == savedTrack }
-                        if (selectedIndex < 0) {
-                            throw IllegalStateException("Brak zapisanego utworu do wznowienia")
-                        }
+                        val savedIndex = tracks.indexOfFirst { it.filename == savedTrack }
+                        val selectedIndex = TrackCatalog.resumeIndex(tracks, savedTrack)
                         MediaSession.MediaItemsWithStartPosition(
                             tracks.map(::libraryTrack),
                             selectedIndex,
-                            preferences.getLong(KEY_POSITION, 0).coerceAtLeast(0),
+                            if (savedIndex >= 0) {
+                                preferences.getLong(KEY_POSITION, 0).coerceAtLeast(0)
+                            } else {
+                                0
+                            },
                         )
                     }
 

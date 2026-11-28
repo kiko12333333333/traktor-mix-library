@@ -213,8 +213,10 @@ private fun TraktorPlayerScreen(
         val player = controller ?: return@LaunchedEffect
         bass = prefs.getBoolean(PlayerService.KEY_BASS, false)
         if (tracks.isEmpty() || player.mediaItemCount > 0) return@LaunchedEffect
-        val savedIndex = tracks.indexOfFirst { it.filename == savedFilename }.takeIf { it >= 0 } ?: 0
-        player.setMediaItems(tracks.map(Track::toMediaItem), savedIndex, savedPosition)
+        val savedIndex = tracks.indexOfFirst { it.filename == savedFilename }
+        val startIndex = TrackCatalog.resumeIndex(tracks, savedFilename)
+        val startPosition = savedPosition.takeIf { savedIndex >= 0 } ?: 0L
+        player.setMediaItems(tracks.map(Track::toMediaItem), startIndex, startPosition)
         player.shuffleModeEnabled = shuffle
         player.volume = volume
         player.prepare()
@@ -234,6 +236,7 @@ private fun TraktorPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 durationMs = player.duration.takeIf { it > 0 } ?: 0
+                if (playbackState == Player.STATE_READY) playbackError = null
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {

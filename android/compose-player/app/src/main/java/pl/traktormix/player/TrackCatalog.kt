@@ -69,6 +69,11 @@ object TrackCatalog {
         }
     }
 
+    internal fun resumeIndex(tracks: List<Track>, filename: String?): Int {
+        val savedIndex = tracks.indexOfFirst { it.filename == filename }
+        return savedIndex.takeIf { it >= 0 } ?: 0
+    }
+
     internal fun readableTitle(filename: String): String {
         val stem = filename.substringBeforeLast('.')
         val readable = stem

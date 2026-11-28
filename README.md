@@ -16,6 +16,10 @@ Otwórz stronę GitHub Pages w Safari i wybierz **Udostępnij → Dodaj do ekran
 
 Ograniczenia iOS: PWA nie udostępnia natywnego interfejsu CarPlay. Odtwarzanie przez Bluetooth korzysta ze zwykłego wyjścia audio iPhone’a. Bass boost wymaga CORS dla plików audio; jeśli źródło go nie udostępnia, przycisk efektu zostaje wyłączony, a bezpośredni streaming nadal działa.
 
+## Android
+
+APK pobiera katalog i streamuje utwory z assetów MP3 w GitHub Release `v1`; pliki MP3 nie są dołączone do APK ani repozytorium.
+
 ## Budowanie
 
 Windows, z katalogu głównego:

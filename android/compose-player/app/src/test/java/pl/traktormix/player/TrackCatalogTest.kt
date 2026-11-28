@@ -5,6 +5,18 @@ import org.junit.Test
 
 class TrackCatalogTest {
     @Test
+    fun resumesFirstTrackWhenThereIsNoSavedTrack() {
+        val tracks = listOf(
+            Track("first.mp3", "First", "https://example.com/first.mp3", 1),
+            Track("second.mp3", "Second", "https://example.com/second.mp3", 1),
+        )
+
+        assertEquals(0, TrackCatalog.resumeIndex(tracks, null))
+        assertEquals(0, TrackCatalog.resumeIndex(tracks, "removed.mp3"))
+        assertEquals(1, TrackCatalog.resumeIndex(tracks, "second.mp3"))
+    }
+
+    @Test
     fun cleansReleaseAssetTitles() {
         assertEquals(
             "THE BEST OF CYPIS POMPAVIXASKLADANKAMIX",
