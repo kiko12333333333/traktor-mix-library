@@ -97,7 +97,7 @@
 		A1000000000000000000000E = {
 			isa = PBXProject;
 			attributes = {
-				BuildIndependentTargetsIn parallel = 1;
+				BuildIndependentTargetsInParallel = 1;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					A1000000000000000000000C = {
