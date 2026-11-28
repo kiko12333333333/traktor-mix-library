@@ -59,28 +59,53 @@ private struct Track: Identifiable, Hashable {
 
 @MainActor
 private final class NativeAudioPlayer: ObservableObject {
+    private struct PreparedStream {
+        let item: AVPlayerItem
+        let tap: MTAudioProcessingTap?
+    }
+
     @Published private(set) var isPlaying = false
     @Published private(set) var duration: TimeInterval = 0
     @Published private(set) var currentTime: TimeInterval = 0
     @Published private(set) var isLoading = false
     @Published private(set) var bassBoostEnabled = false
     @Published private(set) var errorMessage: String?
+    @Published private(set) var currentTrack: Track?
     @Published var bassStrength = 1.0 {
         didSet { bassProcessor.set(enabled: bassBoostEnabled, strength: bassStrength) }
     }
 
     private let bassProcessor = StreamBassProcessor()
+    private let crossfadeDuration: TimeInterval = 6
+    var onCurrentTrackChanged: ((Track?) -> Void)?
     private var player: AVPlayer?
     private var playerItem: AVPlayerItem?
     private var audioTap: MTAudioProcessingTap?
     private var itemStatusObservation: NSKeyValueObservation?
+    private var endObserver: NSObjectProtocol?
     private var activePlaybackRequest = UUID()
+    private var playbackQueue: [Track] = []
+    private var nextPlayer: AVPlayer?
+    private var nextPlayerItem: AVPlayerItem?
+    private var nextAudioTap: MTAudioProcessingTap?
+    private var nextStatusObservation: NSKeyValueObservation?
+    private var nextTrack: Track?
+    private var crossfadeStartedAt: Date?
+    private var activeCrossfadeDuration: TimeInterval = 0
+    private var waitingForNextTrack = false
+    private var isPreparingNextTrack = false
+    private var nextPreparationID = UUID()
 
     init() {
         configureAudioSession()
     }
 
-    func play(_ track: Track) async throws {
+    func setQueue(_ tracks: [Track]) {
+        playbackQueue = tracks
+        prepareNextTrackIfNeeded()
+    }
+
+    func play(_ track: Track, startingAt time: TimeInterval = 0, shouldResume: Bool = true) async throws {
         let requestID = UUID()
         activePlaybackRequest = requestID
         isLoading = true
@@ -92,48 +117,31 @@ private final class NativeAudioPlayer: ObservableObject {
         stopCurrentItem()
 
         do {
-            let asset = AVURLAsset(url: track.url)
-            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            let prepared = try await makePlayer(for: track, applyBassBoost: bassBoostEnabled)
             guard activePlaybackRequest == requestID else { throw CancellationError() }
-            guard let audioTrack = audioTracks.first else {
-                throw NSError(
-                    domain: "TraktorMixi",
-                    code: 2,
-                    userInfo: [NSLocalizedDescriptionKey: "Plik nie zawiera ścieżki audio."]
+            playerItem = prepared.item
+            audioTap = prepared.tap
+            setCurrentTrack(track)
+            let streamingPlayer = AVPlayer(playerItem: prepared.item)
+            streamingPlayer.volume = 1
+            player = streamingPlayer
+            observeCurrentItem(prepared.item)
+            if time > 0 {
+                await streamingPlayer.seek(
+                    to: CMTime(seconds: time, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: .zero
                 )
             }
-
-            let item = AVPlayerItem(asset: asset)
-            let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
-            let tap = try makeStreamingBassTap(for: bassProcessor)
-            parameters.audioTapProcessor = tap
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = [parameters]
-            item.audioMix = mix
-
-            playerItem = item
-            audioTap = tap
-            let streamingPlayer = AVPlayer(playerItem: item)
-            player = streamingPlayer
-            itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-                guard item.status == .failed else { return }
-                let message = item.error?.localizedDescription ?? "Nie udało się odtworzyć strumienia audio."
-                Task { @MainActor in
-                    self?.isPlaying = false
-                    self?.isLoading = false
-                    self?.errorMessage = message
-                }
-            }
-
-            let assetDuration = try await asset.load(.duration)
             guard activePlaybackRequest == requestID else { throw CancellationError() }
-            let seconds = CMTimeGetSeconds(assetDuration)
-            duration = seconds.isFinite && seconds > 0 ? seconds : 0
-            currentTime = 0
+            currentTime = max(0, time)
             try AVAudioSession.sharedInstance().setActive(true)
-            streamingPlayer.play()
-            isPlaying = true
+            if shouldResume {
+                streamingPlayer.play()
+                isPlaying = true
+            }
             errorMessage = nil
+            prepareNextTrackIfNeeded()
         } catch {
             if activePlaybackRequest == requestID {
                 stopCurrentItem()
@@ -147,11 +155,15 @@ private final class NativeAudioPlayer: ObservableObject {
         guard let player else { return }
         if isPlaying {
             player.pause()
+            nextPlayer?.pause()
             isPlaying = false
         } else {
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
                 player.play()
+                if crossfadeStartedAt != nil {
+                    nextPlayer?.play()
+                }
                 isPlaying = true
                 errorMessage = nil
             } catch {
@@ -161,14 +173,36 @@ private final class NativeAudioPlayer: ObservableObject {
     }
 
     func setBassBoost(enabled: Bool) {
+        guard bassBoostEnabled != enabled else { return }
         bassBoostEnabled = enabled
         bassProcessor.set(enabled: enabled, strength: bassStrength)
+        guard let currentTrack else { return }
+        let resume = isPlaying
+        let position = currentTime
+        Task {
+            do {
+                try await play(currentTrack, startingAt: position, shouldResume: resume)
+            } catch is CancellationError {
+                return
+            } catch {
+                errorMessage = "Nie można zmienić Bass Boost: \(error.localizedDescription)"
+            }
+        }
     }
 
     func seek(to time: TimeInterval) {
         guard let player else { return }
+        if crossfadeStartedAt != nil {
+            player.volume = 1
+            clearPreparedNextTrack()
+            prepareNextTrackIfNeeded()
+        }
         let safeTime = duration > 0 ? min(max(0, time), duration) : max(0, time)
-        player.seek(to: CMTime(seconds: safeTime, preferredTimescale: 600))
+        player.seek(
+            to: CMTime(seconds: safeTime, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
         currentTime = safeTime
     }
 
@@ -178,8 +212,26 @@ private final class NativeAudioPlayer: ObservableObject {
         if seconds.isFinite {
             currentTime = max(0, seconds)
         }
+        if let item = player.currentItem {
+            let itemSeconds = CMTimeGetSeconds(item.duration)
+            if itemSeconds.isFinite, itemSeconds > 0 {
+                duration = itemSeconds
+            }
+        }
         isPlaying = player.timeControlStatus == .playing
         isLoading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        updateCrossfade()
+
+        guard duration > 0, let currentTrack else { return }
+        let remaining = duration - currentTime
+        if waitingForNextTrack, nextPlayer != nil {
+            startCrossfade(duration: 1.5)
+        } else if remaining <= crossfadeDuration, remaining > 0, nextPlayer != nil, crossfadeStartedAt == nil {
+            startCrossfade(duration: min(crossfadeDuration, remaining))
+        }
+        if remaining <= 10, remaining > 0, nextPlayer == nil {
+            prepareNextTrackIfNeeded(after: currentTrack)
+        }
     }
 
     private func configureAudioSession() {
@@ -191,15 +243,194 @@ private final class NativeAudioPlayer: ObservableObject {
         }
     }
 
+    private func makePlayer(for track: Track, applyBassBoost: Bool) async throws -> PreparedStream {
+        let asset = AVURLAsset(url: track.url)
+        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+        guard let audioTrack = audioTracks.first else {
+            throw NSError(
+                domain: "TraktorMixi",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "Plik nie zawiera ścieżki audio."]
+            )
+        }
+
+        let item = AVPlayerItem(asset: asset)
+        var tap: MTAudioProcessingTap?
+        if applyBassBoost {
+            let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
+            let processorTap = try makeStreamingBassTap(for: bassProcessor)
+            parameters.audioTapProcessor = processorTap
+            let mix = AVMutableAudioMix()
+            mix.inputParameters = [parameters]
+            item.audioMix = mix
+            tap = processorTap
+        }
+
+        return PreparedStream(item: item, tap: tap)
+    }
+
+    private func observeCurrentItem(_ item: AVPlayerItem) {
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            guard item.status == .failed else { return }
+            let message = item.error?.localizedDescription ?? "Nie udało się odtworzyć strumienia audio."
+            Task { @MainActor in
+                self?.isPlaying = false
+                self?.isLoading = false
+                self?.errorMessage = message
+            }
+        }
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.playerItem === item else { return }
+                if self.nextPlayer != nil {
+                    self.startCrossfade(duration: 1.5)
+                } else {
+                    self.waitingForNextTrack = true
+                    self.isPlaying = false
+                    self.prepareNextTrackIfNeeded()
+                }
+            }
+        }
+    }
+
+    private func prepareNextTrackIfNeeded(after track: Track? = nil) {
+        guard !isPreparingNextTrack, nextPlayer == nil else { return }
+        guard let current = track ?? currentTrack,
+              let index = playbackQueue.firstIndex(where: { $0.id == current.id }),
+              playbackQueue.indices.contains(index + 1) else { return }
+        let candidate = playbackQueue[index + 1]
+        let preparationID = UUID()
+        nextPreparationID = preparationID
+        isPreparingNextTrack = true
+
+        Task { @MainActor in
+            defer {
+                if self.nextPreparationID == preparationID {
+                    self.isPreparingNextTrack = false
+                }
+            }
+            do {
+                let prepared = try await self.makePlayer(
+                    for: candidate,
+                    applyBassBoost: self.bassBoostEnabled
+                )
+                guard self.nextPreparationID == preparationID,
+                      self.currentTrack?.id == current.id else { return }
+                let next = AVPlayer(playerItem: prepared.item)
+                next.volume = 0
+                self.nextPlayerItem = prepared.item
+                self.nextAudioTap = prepared.tap
+                self.nextPlayer = next
+                self.nextTrack = candidate
+                self.nextStatusObservation = prepared.item.observe(\.status, options: [.new]) { [weak self] item, _ in
+                    Task { @MainActor in
+                        guard let self else { return }
+                        if item.status == .failed {
+                            self.errorMessage = item.error?.localizedDescription
+                                ?? "Nie udało się przygotować następnego utworu."
+                        } else if item.status == .readyToPlay, self.waitingForNextTrack {
+                            self.startCrossfade(duration: 1.5)
+                        }
+                    }
+                }
+                if self.waitingForNextTrack {
+                    self.startCrossfade(duration: 1.5)
+                }
+            } catch {
+                guard self.nextPreparationID == preparationID else { return }
+                self.errorMessage = "Nie można przygotować następnego utworu: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func startCrossfade(duration: TimeInterval) {
+        guard let nextPlayer, nextPlayerItem?.status == .readyToPlay else {
+            waitingForNextTrack = true
+            return
+        }
+        guard crossfadeStartedAt == nil else { return }
+        waitingForNextTrack = false
+        activeCrossfadeDuration = max(0.1, duration)
+        crossfadeStartedAt = Date()
+        nextPlayer.volume = 0
+        nextPlayer.play()
+    }
+
+    private func updateCrossfade() {
+        guard crossfadeStartedAt != nil,
+              let currentPlayer = player,
+              let incomingPlayer = nextPlayer,
+              let incomingItem = nextPlayerItem,
+              let incomingTrack = nextTrack else { return }
+        let incomingTime = CMTimeGetSeconds(incomingPlayer.currentTime())
+        guard incomingTime.isFinite else { return }
+        let progress = min(1, max(0, incomingTime / activeCrossfadeDuration))
+        currentPlayer.volume = Float(cos(progress * .pi / 2))
+        incomingPlayer.volume = Float(sin(progress * .pi / 2))
+        guard progress >= 1 else { return }
+
+        currentPlayer.pause()
+        itemStatusObservation?.invalidate()
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
+        player = incomingPlayer
+        playerItem = incomingItem
+        audioTap = nextAudioTap
+        setCurrentTrack(incomingTrack)
+        let incomingDuration = CMTimeGetSeconds(incomingItem.duration)
+        duration = incomingDuration.isFinite && incomingDuration > 0 ? incomingDuration : 0
+        currentTime = max(0, CMTimeGetSeconds(incomingPlayer.currentTime()))
+        observeCurrentItem(incomingItem)
+        clearPreparedNextTrack()
+        isPlaying = true
+        prepareNextTrackIfNeeded()
+    }
+
+    private func clearPreparedNextTrack() {
+        nextStatusObservation?.invalidate()
+        nextStatusObservation = nil
+        nextPlayer?.pause()
+        nextPlayer = nil
+        nextPlayerItem?.cancelPendingSeeks()
+        nextPlayerItem = nil
+        nextAudioTap = nil
+        nextTrack = nil
+        crossfadeStartedAt = nil
+        waitingForNextTrack = false
+    }
+
+    private func setCurrentTrack(_ track: Track?) {
+        currentTrack = track
+        onCurrentTrackChanged?(track)
+    }
+
     private func stopCurrentItem() {
+        nextPreparationID = UUID()
+        isPreparingNextTrack = false
         itemStatusObservation?.invalidate()
         itemStatusObservation = nil
+        if let endObserver {
+            NotificationCenter.default.removeObserver(endObserver)
+            self.endObserver = nil
+        }
         player?.pause()
         player?.replaceCurrentItem(with: nil)
         playerItem?.cancelPendingSeeks()
         player = nil
         playerItem = nil
         audioTap = nil
+        setCurrentTrack(nil)
+        clearPreparedNextTrack()
         isPlaying = false
         currentTime = 0
         duration = 0
@@ -334,6 +565,12 @@ private final class PlayerModel: ObservableObject {
 
     let audioPlayer = NativeAudioPlayer()
 
+    init() {
+        audioPlayer.onCurrentTrackChanged = { [weak self] track in
+            self?.currentTrack = track
+        }
+    }
+
     var filteredTracks: [Track] {
         guard !search.isEmpty else { return tracks }
         return tracks.filter { $0.title.localizedCaseInsensitiveContains(search) }
@@ -356,6 +593,7 @@ private final class PlayerModel: ObservableObject {
                 .filter { $0.name.lowercased().hasSuffix(".mp3") && $0.size > 0 }
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
                 .map(Track.init(asset:))
+            audioPlayer.setQueue(tracks)
             if tracks.isEmpty {
                 throw NSError(
                     domain: "TraktorMixi",
@@ -370,7 +608,6 @@ private final class PlayerModel: ObservableObject {
     }
 
     func play(_ track: Track) {
-        currentTrack = track
         errorMessage = nil
         Task {
             do {
@@ -478,7 +715,7 @@ private struct PlayerView: View {
                 .tint(green)
                 .disabled(!model.isBassBoostEnabled)
 
-            Text("Natywny AVAudioEngine • filtry i limiter są wyłączone razem z efektem")
+            Text("Zwykły dźwięk bez efektu • crossfade DJ 6 s")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
@@ -539,7 +776,7 @@ private struct PlayerView: View {
                     Text(model.currentTrack?.title ?? "Wybierz utwór")
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
-                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : "Strumień MP3")
+                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : "Crossfade DJ • 6 s")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
