@@ -124,6 +124,7 @@ final class BassDSP {
     private var sampleRate: Double = 0
     private var channelCount = 0
     private var highPass28: [[Biquad]] = []
+    private var highPass120: [[Biquad]] = []
     private var lowPass120: [[Biquad]] = []
     private var lowPass200: [[Biquad]] = []
     private var equalizers: [[Biquad]] = []
@@ -141,6 +142,7 @@ final class BassDSP {
             self.sampleRate = 0
             self.channelCount = 0
             highPass28 = []
+            highPass120 = []
             lowPass120 = []
             lowPass200 = []
             equalizers = []
@@ -150,8 +152,10 @@ final class BassDSP {
         self.channelCount = channelCount
         let q = 1 / sqrt(2.0)
         let highPass = Biquad.highPass(sampleRate: sampleRate, frequency: 28, q: q)
+        let highPassBass = Biquad.highPass(sampleRate: sampleRate, frequency: 120, q: q)
         let lowPass = Biquad.lowPass(sampleRate: sampleRate, frequency: 120, q: q)
         highPass28 = (0..<channelCount).map { _ in [highPass, highPass] }
+        highPass120 = (0..<channelCount).map { _ in [highPassBass, highPassBass] }
         lowPass120 = (0..<channelCount).map { _ in [lowPass, lowPass] }
         lowPass200 = [
             [Biquad.lowPass(sampleRate: sampleRate, frequency: 200, q: q)],
@@ -198,16 +202,16 @@ final class BassDSP {
 
         let filteredLeft = Self.processCascade(left, filters: &highPass28[0])
         let bassLeft = Self.processCascade(filteredLeft, filters: &lowPass120[0])
+        let highLeft = Self.processCascade(filteredLeft, filters: &highPass120[0])
         var highRight = Float.zero
         var bassRight = Float.zero
         if channelCount == 2 {
             let filteredRight = Self.processCascade(right, filters: &highPass28[1])
             bassRight = Self.processCascade(filteredRight, filters: &lowPass120[1])
-            highRight = filteredRight - bassRight
+            highRight = Self.processCascade(filteredRight, filters: &highPass120[1])
         }
 
         let monoBass = channelCount == 2 ? (bassLeft + bassRight) * 0.5 : bassLeft
-        let highLeft = filteredLeft - bassLeft
         let mixedLeft = Self.processCascade(monoBass + highLeft, filters: &equalizers[0])
         var mixedRight = mixedLeft
         if channelCount == 2 {
