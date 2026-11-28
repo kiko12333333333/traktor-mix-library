@@ -14,7 +14,7 @@ Jedno repozytorium zawiera stronę pobierania, wydania oraz kod aplikacji Window
 
 `iphone/` to wcześniejsza PWA. Otwórz stronę GitHub Pages w Safari i wybierz **Udostępnij → Dodaj do ekranu początkowego**.
 
-Natywny prototyp audio iOS znajduje się w `ios/`. Pobiera katalog z GitHub Release `v1`, a wybrany utwór odtwarza strumieniowo z assetu MP3 przez AVPlayer — bez pobierania całego pliku przed odtworzeniem. Normalny playback nie używa toru efektów; Bass Boost jest opcjonalny i przetwarzany w czasie rzeczywistym przez audio processing tap z filtrami low-pass 320 Hz i 120 Hz oraz miękkim limiterem. Odtwarzacz udostępnia seek i przygotowuje następny utwór z 6-sekundowym, equal-power crossfade'em. Poziom 100% Bass Boost używa wzmocnień z Windowsowego miksu Rust; suwak dochodzi do 150%.
+Natywny prototyp audio iOS znajduje się w `ios/`. Pobiera katalog z GitHub Release `v1`, a wybrany utwór odtwarza strumieniowo z assetu MP3 przez AVPlayer — bez pobierania całego pliku przed odtworzeniem. Normalny playback nie używa toru efektów; Bass Boost jest opcjonalny i uruchamia maksymalne ustawienie 150% przez audio processing tap z filtrami low-pass 320 Hz i 120 Hz oraz miękkim limiterem. Głośność reguluje użytkownik przyciskami iPhone'a. Odtwarzacz udostępnia seek i przygotowuje następny utwór z 6-sekundowym, equal-power crossfade'em.
 
 GitHub Actions buduje bezpodpisany plik IPA na macOS po zmianie `ios/` lub ręcznym uruchomieniu workflow. Aby zainstalować go na iPhonie, trzeba podpisać IPA własnym Apple ID, np. Sideloadly; darmowy podpis jest tymczasowy. Nie ma jeszcze testu odsłuchu na fizycznym iPhonie, więc siłę efektu trzeba porównać na urządzeniu.
 

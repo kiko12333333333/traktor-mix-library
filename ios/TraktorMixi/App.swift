@@ -71,11 +71,9 @@ private final class NativeAudioPlayer: ObservableObject {
     @Published private(set) var bassBoostEnabled = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var currentTrack: Track?
-    @Published var bassStrength = 1.0 {
-        didSet { bassProcessor.set(enabled: bassBoostEnabled, strength: bassStrength) }
-    }
 
     private let bassProcessor = StreamBassProcessor()
+    private let maxBassStrength: Double = 1.5
     private let crossfadeDuration: TimeInterval = 6
     var onCurrentTrackChanged: ((Track?) -> Void)?
     private var player: AVPlayer?
@@ -175,7 +173,7 @@ private final class NativeAudioPlayer: ObservableObject {
     func setBassBoost(enabled: Bool) {
         guard bassBoostEnabled != enabled else { return }
         bassBoostEnabled = enabled
-        bassProcessor.set(enabled: enabled, strength: bassStrength)
+        bassProcessor.set(enabled: enabled, strength: maxBassStrength)
         guard let currentTrack else { return }
         let resume = isPlaying
         let position = currentTime
@@ -559,9 +557,6 @@ private final class PlayerModel: ObservableObject {
     @Published var isBassBoostEnabled = false {
         didSet { audioPlayer.setBassBoost(enabled: isBassBoostEnabled) }
     }
-    @Published var bassStrength = 1.0 {
-        didSet { audioPlayer.bassStrength = bassStrength }
-    }
 
     let audioPlayer = NativeAudioPlayer()
 
@@ -695,27 +690,28 @@ private struct PlayerView: View {
     }
 
     private var bassPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: $model.isBassBoostEnabled) {
-                Label("Bass Boost", systemImage: "waveform")
-                    .font(.headline)
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                model.isBassBoostEnabled.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "waveform")
+                    Text(model.isBassBoostEnabled ? "Bass Boost MAX — WŁĄCZONY" : "Włącz Bass Boost MAX")
+                        .font(.headline)
+                    Spacer()
+                    Image(systemName: model.isBassBoostEnabled ? "checkmark.circle.fill" : "bolt.fill")
+                }
+                .foregroundStyle(model.isBassBoostEnabled ? .black : green)
+                .padding(.vertical, 12)
+                .padding(.horizontal, 14)
+                .background(
+                    model.isBassBoostEnabled ? green : green.opacity(0.12),
+                    in: RoundedRectangle(cornerRadius: 12)
+                )
             }
-            .tint(green)
+            .buttonStyle(.plain)
 
-            HStack {
-                Text("Siła efektu")
-                Spacer()
-                Text("\(Int(model.bassStrength * 100))% punktu odniesienia Windows")
-                    .monospacedDigit()
-            }
-            .font(.caption)
-            .foregroundStyle(.secondary)
-
-            Slider(value: $model.bassStrength, in: 0...1.5, step: 0.01)
-                .tint(green)
-                .disabled(!model.isBassBoostEnabled)
-
-            Text("Zwykły dźwięk bez efektu • crossfade DJ 6 s")
+            Text("Głośność reguluj przyciskami iPhone’a • crossfade DJ 6 s")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
         }
