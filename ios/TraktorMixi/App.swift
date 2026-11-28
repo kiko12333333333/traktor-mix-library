@@ -304,18 +304,18 @@ private func makeStreamingBassTap(for processor: StreamBassProcessor) throws -> 
             processor.process(UnsafeMutableAudioBufferListPointer(bufferList))
         }
     )
-    var tap: MTAudioProcessingTap?
+    var unmanagedTap: Unmanaged<MTAudioProcessingTap>?
     let status = MTAudioProcessingTapCreate(
         kCFAllocatorDefault,
         &callbacks,
         kMTAudioProcessingTapCreationFlag_PreEffects,
-        &tap
+        &unmanagedTap
     )
-    guard status == noErr, let tap else {
+    guard status == noErr, let unmanagedTap else {
         Unmanaged<StreamBassProcessor>.fromOpaque(retainedProcessor).release()
         throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
     }
-    return tap
+    return unmanagedTap.takeRetainedValue()
 }
 
 @MainActor
