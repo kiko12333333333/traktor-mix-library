@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#090b0a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Traktor Mixy">
+  <meta name="description" content="Traktor Mixy na iPhone — instalowalny webowy odtwarzacz MP3 z kolejką i sterowaniem z ekranu blokady.">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png">
+  <title>Traktor Mixy — iPhone</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #090b09;
+      --panel: #151915;
+      --panel-2: #1b211c;
+      --line: rgba(235, 255, 239, .09);
+      --green: #1ed760;
+      --text: #f5f7f5;
+      --muted: #a4aca5;
+      --safe-bottom: env(safe-area-inset-bottom, 0px);
+    }
+
+    * { box-sizing: border-box; }
+    html { min-width: 320px; background: var(--bg); }
+    body {
+      min-height: 100vh;
+      min-height: 100dvh;
+      margin: 0;
+      color: var(--text);
+      background: radial-gradient(ellipse at 50% -20%, rgba(30, 215, 96, .13), transparent 34rem), var(--bg);
+      font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+      overscroll-behavior-y: none;
+    }
+
+    button, input { font: inherit; }
+    button { color: inherit; }
+    .app { width: min(100%, 900px); min-height: 100dvh; margin: 0 auto; padding: 0 18px calc(365px + var(--safe-bottom)); }
+
+    header {
+      position: sticky;
+      z-index: 4;
+      top: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      min-height: 58px;
+      padding-top: env(safe-area-inset-top, 0px);
+      background: rgba(9, 11, 9, .88);
+      backdrop-filter: blur(18px);
+      -webkit-backdrop-filter: blur(18px);
+    }
+
+    .brand { display: flex; align-items: center; gap: 10px; font-size: 13px; font-weight: 800; letter-spacing: .06em; }
+    .brand-mark { display: grid; width: 31px; height: 31px; place-items: center; border: 1px solid rgba(30, 215, 96, .3); border-radius: 10px; color: var(--green); background: rgba(30, 215, 96, .08); }
+    .brand-mark svg { width: 17px; height: 17px; }
+    .header-count { color: var(--muted); font-size: 12px; }
+
+    .intro { padding: 23px 0 17px; }
+    .eyebrow { margin: 0 0 4px; color: var(--green); font-size: 11px; font-weight: 750; letter-spacing: .1em; text-transform: uppercase; }
+    h1 { margin: 0; font-size: clamp(29px, 8vw, 40px); line-height: 1.1; letter-spacing: -.05em; }
+    .description { max-width: 560px; margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+
+    .search-wrap { position: relative; margin-bottom: 12px; }
+    .search-icon { position: absolute; top: 50%; left: 14px; width: 18px; height: 18px; color: var(--muted); transform: translateY(-50%); pointer-events: none; }
+    .search {
+      width: 100%;
+      min-height: 48px;
+      padding: 0 14px 0 43px;
+      border: 1px solid transparent;
+      border-radius: 14px;
+      outline: none;
+      color: var(--text);
+      background: var(--panel);
+      font-size: 15px;
+    }
+    .search:focus { border-color: rgba(30, 215, 96, .45); }
+    .search::placeholder { color: #777f78; }
+
+    .toolbar { display: flex; gap: 8px; margin: 0 0 18px; overflow-x: auto; scrollbar-width: none; }
+    .toolbar::-webkit-scrollbar { display: none; }
+    .pill {
+      flex: 0 0 auto;
+      min-height: 38px;
+      padding: 0 14px;
+      border: 1px solid transparent;
+      border-radius: 999px;
+      color: var(--muted);
+      background: var(--panel);
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .pill.active { color: var(--green); background: rgba(30, 215, 96, .12); }
+    .pill:focus-visible, .icon-button:focus-visible, .play-button:focus-visible { outline: 2px solid var(--green); outline-offset: 3px; }
+
+    .list-heading { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 2px 8px; }
+    h2 { margin: 0; font-size: 17px; letter-spacing: -.025em; }
+    .sub-count { color: var(--muted); font-size: 11px; }
+    .status { min-height: 18px; margin: 4px 2px 8px; color: var(--muted); font-size: 12px; }
+    .status.error { color: #ff9a9a; }
+
+    .tracks { display: grid; gap: 4px; }
+    .track-row {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr) 38px;
+      align-items: center;
+      gap: 12px;
+      min-height: 64px;
+      padding: 7px 8px;
+      border: 1px solid transparent;
+      border-radius: 15px;
+      background: transparent;
+      text-align: left;
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .track-row:hover { background: rgba(255,255,255,.035); }
+    .track-row.current { border-color: rgba(30, 215, 96, .1); background: rgba(30, 215, 96, .1); }
+    .track-art { display: grid; width: 42px; height: 42px; place-items: center; border-radius: 13px; color: #909991; background: #1b201c; }
+    .current .track-art { color: var(--green); background: rgba(30, 215, 96, .13); }
+    .track-art svg { width: 18px; height: 18px; }
+    .track-row > span:nth-child(2) { display: block; min-width: 0; }
+    .track-title { display: block; overflow: hidden; color: var(--text); font-size: 14px; font-weight: 680; text-overflow: ellipsis; white-space: nowrap; }
+    .current .track-title { color: var(--green); }
+    .track-artist { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; }
+    .track-action { display: grid; width: 34px; height: 34px; place-items: center; border: 0; border-radius: 50%; color: var(--muted); background: transparent; cursor: pointer; }
+    .track-action svg { width: 16px; height: 16px; }
+
+    .install-tip {
+      margin-top: 19px;
+      padding: 14px 15px;
+      border: 1px solid var(--line);
+      border-radius: 15px;
+      color: var(--muted);
+      background: rgba(21, 25, 21, .74);
+      font-size: 12px;
+    }
+    .install-tip strong { display: block; margin-bottom: 4px; color: var(--text); font-size: 13px; }
+    .install-tip p { margin: 0; }
+    .install-tip .limits { margin-top: 7px; color: #858e87; font-size: 11px; }
+
+    .player {
+      position: fixed;
+      z-index: 5;
+      right: 0;
+      bottom: 0;
+      left: 0;
+      padding: 13px max(18px, calc((100vw - 864px) / 2)) calc(12px + var(--safe-bottom));
+      border-top: 1px solid var(--line);
+      background: rgba(16, 19, 16, .95);
+      backdrop-filter: blur(24px);
+      -webkit-backdrop-filter: blur(24px);
+    }
+    .player-inner { width: min(100%, 864px); margin: 0 auto; }
+    .now-title { overflow: hidden; font-size: 14px; font-weight: 760; text-overflow: ellipsis; white-space: nowrap; }
+    .now-subtitle { overflow: hidden; margin-top: 2px; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+    .seek-line { display: grid; grid-template-columns: 38px minmax(0, 1fr) 38px; align-items: center; gap: 8px; margin-top: 11px; }
+    .time { color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+    input[type="range"] { width: 100%; height: 24px; margin: 0; accent-color: var(--green); cursor: pointer; }
+    .controls { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; margin-top: 4px; }
+    .left-controls, .right-controls { display: flex; align-items: center; gap: 5px; }
+    .right-controls { justify-content: flex-end; }
+    .icon-button { display: grid; width: 42px; height: 42px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 50%; color: #d7ddd8; background: transparent; cursor: pointer; }
+    .icon-button svg { width: 19px; height: 19px; }
+    .icon-button.active { color: var(--green); background: rgba(30, 215, 96, .1); }
+    .icon-button:disabled { color: #68716a; cursor: not-allowed; }
+    .play-button { display: grid; width: 58px; height: 58px; place-items: center; border: 0; border-radius: 50%; color: #071109; background: var(--green); cursor: pointer; }
+    .play-button svg { width: 24px; height: 24px; }
+    .volume-row { display: grid; grid-template-columns: 27px 1fr 32px; align-items: center; gap: 8px; margin-top: 7px; color: var(--muted); }
+    .volume-row svg { width: 18px; height: 18px; }
+    .volume-value { font-size: 10px; text-align: right; }
+    .bass-note { margin: 5px 0 0; color: #7e887f; font-size: 9px; text-align: center; }
+
+    .empty { padding: 28px 8px; color: var(--muted); font-size: 13px; text-align: center; }
+    [hidden] { display: none !important; }
+
+    @media (min-width: 680px) {
+      .app { padding-right: 28px; padding-left: 28px; }
+      .intro { padding-top: 35px; }
+      .track-row { grid-template-columns: 46px minmax(0, 1fr) 42px; min-height: 70px; }
+      .track-art { width: 46px; height: 46px; }
+      .track-title { font-size: 15px; }
+      .player { padding-right: 28px; padding-left: 28px; }
+      .play-button { width: 62px; height: 62px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header>
+      <a class="brand" href="../" aria-label="Traktor Mix Library">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none"><path d="M9 18V5l11-2v13" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="6" cy="18" r="3" stroke="currentColor" stroke-width="2"/><circle cx="17" cy="16" r="3" stroke="currentColor" stroke-width="2"/></svg>
+        </span>
+        TRAKTOR MIXY
+      </a>
+      <span class="header-count" id="header-count">Łączenie…</span>
+    </header>
+
+    <main>
+      <section class="intro">
+        <p class="eyebrow">iPhone · Web Player</p>
+        <h1>Muzyka</h1>
+        <p class="description">Streaming z GitHub, kolejka i sterowanie z ekranu blokady. Bass boost zależy od obsługi CORS przez źródło audio.</p>
+      </section>
+
+      <label class="search-wrap">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" stroke="currentColor" stroke-width="2"/><path d="m16 16 5 5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input class="search" id="search" type="search" placeholder="Szukaj utworu" autocomplete="off" aria-label="Szukaj utworu">
+      </label>
+
+      <nav class="toolbar" aria-label="Opcje odtwarzania">
+        <button class="pill" id="shuffle-button" type="button" aria-pressed="false">Tasuj</button>
+        <button class="pill active" id="auto-button" type="button" aria-pressed="true">Auto: ON</button>
+        <button class="pill" id="queue-button" type="button" aria-pressed="false">Kolejka</button>
+      </nav>
+
+      <div class="list-heading">
+        <h2 id="list-title">Wszystkie utwory</h2>
+        <span class="sub-count" id="list-count">Pobieranie listy…</span>
+      </div>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+      <section class="tracks" id="tracks" aria-label="Lista utworów"></section>
+      <div class="empty" id="empty" hidden>Nie znaleziono utworów.</div>
+
+      <aside class="install-tip">
+        <strong>Dodaj do ekranu początkowego</strong>
+        <p>W Safari stuknij Udostępnij, a potem „Dodaj do ekranu początkowego”. Nie wymaga App Store ani konta Apple Developer.</p>
+        <p class="limits">Dźwięk przez Bluetooth działa jako zwykłe wyjście iPhone’a. Ta wersja webowa nie integruje się z ekranem CarPlay; do tego potrzebna jest natywna aplikacja zatwierdzona przez Apple.</p>
+      </aside>
+    </main>
+  </div>
+
+  <section class="player" aria-label="Sterowanie odtwarzaniem">
+    <div class="player-inner">
+      <div class="now-title" id="now-title">Wybierz utwór</div>
+      <div class="now-subtitle" id="now-subtitle">Gotowy</div>
+      <div class="seek-line">
+        <span class="time" id="current-time">0:00</span>
+        <input id="seek" type="range" min="0" max="1000" value="0" aria-label="Pozycja utworu">
+        <span class="time" id="duration-time">0:00</span>
+      </div>
+      <div class="controls">
+        <div class="left-controls">
+          <button class="icon-button" id="previous-button" type="button" aria-label="Poprzedni utwór" title="Poprzedni utwór"></button>
+          <button class="icon-button" id="shuffle-player-button" type="button" aria-label="Tasowanie wyłączone" title="Tasowanie"></button>
+        </div>
+        <button class="play-button" id="play-button" type="button" aria-label="Odtwórz"></button>
+        <div class="right-controls">
+          <button class="icon-button" id="next-button" type="button" aria-label="Następny utwór" title="Następny utwór"></button>
+          <button class="icon-button" id="bass-button" type="button" aria-label="Włącz bass boost" title="Bass boost" disabled>B</button>
+        </div>
+      </div>
+      <label class="volume-row">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 10v4h4l5 4V6l-5 4H4Z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M16 9a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+        <input id="volume" type="range" min="0" max="1" step=".01" value=".8" aria-label="Głośność aplikacji">
+        <span class="volume-value" id="volume-value">80%</span>
+      </label>
+      <p class="bass-note" id="bass-note">Sprawdzanie obsługi efektów audio…</p>
+    </div>
+  </section>
+
+  <audio id="audio" preload="none" playsinline></audio>
+  <script src="./app.js" defer></script>
+</body>
+</html>

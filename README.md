@@ -6,8 +6,15 @@ Jedno repozytorium zawiera stronę pobierania, wydania oraz kod aplikacji Window
 
 - `src/`, `Cargo.toml` — odtwarzacz Windows w Rust.
 - `android/compose-player/` — aplikacja Android w Kotlinie i Jetpack Compose.
+- `iphone/` — instalowalna PWA dla Safari na iPhonie: streaming, kolejka i sterowanie Media Session.
 - `index.html` — strona pobierania hostowana przez GitHub Pages.
 - `TraktorMixPlayer.exe`, `TraktorMixAndroid.apk` — aktualne pliki do pobrania.
+
+## iPhone
+
+Otwórz stronę GitHub Pages w Safari i wybierz **Udostępnij → Dodaj do ekranu początkowego**. PWA streamuje pliki MP3 z GitHub Releases i nie wymaga App Store ani konta Apple Developer.
+
+Ograniczenia iOS: PWA nie udostępnia natywnego interfejsu CarPlay. Odtwarzanie przez Bluetooth korzysta ze zwykłego wyjścia audio iPhone’a. Bass boost wymaga CORS dla plików audio; jeśli źródło go nie udostępnia, przycisk efektu zostaje wyłączony, a bezpośredni streaming nadal działa.
 
 ## Budowanie
 
