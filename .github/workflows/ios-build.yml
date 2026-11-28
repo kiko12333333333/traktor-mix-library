@@ -39,6 +39,11 @@ jobs:
             ${{ runner.temp }}/build.log
           if-no-files-found: ignore
           retention-days: 7
+      - name: Validate app bundle
+        run: |
+          app="$RUNNER_TEMP/TraktorMixiDerivedData/Build/Products/Release-iphoneos/TraktorMixi.app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Info.plist")
+          test -x "$app/$executable"
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload

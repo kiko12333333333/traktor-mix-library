@@ -4,6 +4,8 @@
 <dict>
     <key>CFBundleDisplayName</key>
     <string>Traktor Mixy</string>
+    <key>CFBundleExecutable</key>
+    <string>TraktorMixi</string>
     <key>CFBundleIdentifier</key>
     <string>pl.traktormix.player.ios</string>
     <key>CFBundleName</key>
