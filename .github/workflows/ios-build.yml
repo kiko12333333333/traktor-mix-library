@@ -12,20 +12,37 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: Build unsigned iOS archive
+      - name: Inspect Xcode project
         run: |
+          set -o pipefail
+          xcodebuild \
+            -project ios/TraktorMixi.xcodeproj \
+            -list 2>&1 | tee "$RUNNER_TEMP/project.log"
+      - name: Build unsigned iOS app
+        run: |
+          set -o pipefail
           xcodebuild \
             -project ios/TraktorMixi.xcodeproj \
             -scheme TraktorMixi \
             -configuration Release \
             -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/TraktorMixi.xcarchive" \
+            -derivedDataPath "$RUNNER_TEMP/TraktorMixiDerivedData" \
             CODE_SIGNING_ALLOWED=NO \
-            archive
+            CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/build.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iOS-build-diagnostics
+          path: |
+            ${{ runner.temp }}/project.log
+            ${{ runner.temp }}/build.log
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Package unsigned IPA
         run: |
           mkdir -p Payload
-          cp -R "$RUNNER_TEMP/TraktorMixi.xcarchive/Products/Applications/TraktorMixi.app" Payload/
+          cp -R "$RUNNER_TEMP/TraktorMixiDerivedData/Build/Products/Release-iphoneos/TraktorMixi.app" Payload/
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload TraktorMixi-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
