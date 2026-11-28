@@ -57,6 +57,24 @@ private struct Track: Identifiable, Hashable {
     }
 }
 
+private enum RepeatMode: CaseIterable, Equatable {
+    case off
+    case all
+    case one
+
+    var title: String {
+        switch self {
+        case .off: return "Powtarzanie wyłączone"
+        case .all: return "Powtarzaj kolejkę"
+        case .one: return "Powtarzaj utwór"
+        }
+    }
+
+    var symbol: String {
+        self == .one ? "repeat.1" : "repeat"
+    }
+}
+
 @MainActor
 private final class NativeAudioPlayer: ObservableObject {
     private struct PreparedStream {
@@ -71,6 +89,8 @@ private final class NativeAudioPlayer: ObservableObject {
     @Published private(set) var bassBoostEnabled = false
     @Published private(set) var errorMessage: String?
     @Published private(set) var currentTrack: Track?
+    @Published private(set) var isShuffleEnabled = false
+    @Published private(set) var repeatMode = RepeatMode.off
 
     private let bassSettings = BassSettings()
     private let crossfadeDuration: TimeInterval = 6
@@ -81,6 +101,7 @@ private final class NativeAudioPlayer: ObservableObject {
     private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var activePlaybackRequest = UUID()
+    private var catalogQueue: [Track] = []
     private var playbackQueue: [Track] = []
     private var nextPlayer: AVPlayer?
     private var nextPlayerItem: AVPlayerItem?
@@ -102,8 +123,54 @@ private final class NativeAudioPlayer: ObservableObject {
     }
 
     func setQueue(_ tracks: [Track]) {
+        catalogQueue = tracks
         playbackQueue = tracks
+        if isShuffleEnabled {
+            shuffleQueue(keeping: currentTrack)
+        }
         prepareNextTrackIfNeeded()
+    }
+
+    func toggleShuffle() {
+        isShuffleEnabled.toggle()
+        if isShuffleEnabled {
+            shuffleQueue(keeping: currentTrack)
+        } else {
+            playbackQueue = catalogQueue
+        }
+        cancelPreparedTransition()
+        prepareNextTrackIfNeeded()
+    }
+
+    func cycleRepeatMode() {
+        guard let index = RepeatMode.allCases.firstIndex(of: repeatMode) else { return }
+        repeatMode = RepeatMode.allCases[(index + 1) % RepeatMode.allCases.count]
+        cancelPreparedTransition()
+        prepareNextTrackIfNeeded()
+    }
+
+    func playNext() {
+        guard let currentTrack,
+              let next = trackFollowing(currentTrack, repeatCurrent: false) else { return }
+        playFromQueue(next)
+    }
+
+    func playPrevious() {
+        guard let currentTrack else { return }
+        if currentTime > 3 {
+            seek(to: 0)
+            return
+        }
+        guard let index = playbackQueue.firstIndex(where: { $0.id == currentTrack.id }),
+              playbackQueue.indices.contains(index - 1) else {
+            if repeatMode == .all, let last = playbackQueue.last, last.id != currentTrack.id {
+                playFromQueue(last)
+                return
+            }
+            seek(to: 0)
+            return
+        }
+        playFromQueue(playbackQueue[index - 1])
     }
 
     func play(_ track: Track, startingAt time: TimeInterval = 0, shouldResume: Bool = true) async throws {
@@ -194,8 +261,7 @@ private final class NativeAudioPlayer: ObservableObject {
     func seek(to time: TimeInterval) {
         guard let player else { return }
         if crossfadeStartedAt != nil {
-            player.volume = 1
-            clearPreparedNextTrack()
+            cancelPreparedTransition()
             prepareNextTrackIfNeeded()
         }
         let safeTime = duration > 0 ? min(max(0, time), duration) : max(0, time)
@@ -245,19 +311,21 @@ private final class NativeAudioPlayer: ObservableObject {
     }
 
     private func makePlayer(for track: Track, applyBassBoost: Bool) async throws -> PreparedStream {
-        let asset = AVURLAsset(url: track.url)
-        let audioTracks = try await asset.loadTracks(withMediaType: .audio)
-        guard let audioTrack = audioTracks.first else {
-            throw NSError(
-                domain: "TraktorMixi",
-                code: 2,
-                userInfo: [NSLocalizedDescriptionKey: "Plik nie zawiera ścieżki audio."]
-            )
-        }
-
+        let asset = AVURLAsset(
+            url: track.url,
+            options: ["AVURLAssetOutOfBandMIMETypeKey": "audio/mpeg"]
+        )
         let item = AVPlayerItem(asset: asset)
         var tap: MTAudioProcessingTap?
         if applyBassBoost {
+            let audioTracks = try await asset.loadTracks(withMediaType: .audio)
+            guard let audioTrack = audioTracks.first else {
+                throw NSError(
+                    domain: "TraktorMixi",
+                    code: 2,
+                    userInfo: [NSLocalizedDescriptionKey: "Plik nie zawiera ścieżki audio."]
+                )
+            }
             let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
             let processorTap = try makeStreamingBassTap(for: StreamBassProcessor(settings: bassSettings))
             parameters.audioTapProcessor = processorTap
@@ -274,7 +342,13 @@ private final class NativeAudioPlayer: ObservableObject {
         itemStatusObservation?.invalidate()
         itemStatusObservation = item.observe(\.status, options: [.new]) { [weak self] item, _ in
             guard item.status == .failed else { return }
-            let message = item.error?.localizedDescription ?? "Nie udało się odtworzyć strumienia audio."
+            let error = item.error as NSError?
+            let description = error?.localizedDescription ?? "Nieznany błąd strumienia audio."
+            let httpStatus = item.errorLog()?.events.last?.errorStatusCode ?? 0
+            let statusDescription = httpStatus > 0 ? ", HTTP \(httpStatus)" : ""
+            let message = error.map {
+                "Nie można otworzyć utworu (\($0.domain) \($0.code)\(statusDescription)): \(description)"
+            } ?? "Nie można otworzyć utworu\(statusDescription): \(description)"
             Task { @MainActor in
                 self?.isPlaying = false
                 self?.isLoading = false
@@ -297,6 +371,9 @@ private final class NativeAudioPlayer: ObservableObject {
                     self.waitingForNextTrack = true
                     self.isPlaying = false
                     self.prepareNextTrackIfNeeded()
+                    if self.nextPlayer == nil, !self.isPreparingNextTrack {
+                        self.waitingForNextTrack = false
+                    }
                 }
             }
         }
@@ -305,9 +382,7 @@ private final class NativeAudioPlayer: ObservableObject {
     private func prepareNextTrackIfNeeded(after track: Track? = nil) {
         guard !isPreparingNextTrack, nextPlayer == nil else { return }
         guard let current = track ?? currentTrack,
-              let index = playbackQueue.firstIndex(where: { $0.id == current.id }),
-              playbackQueue.indices.contains(index + 1) else { return }
-        let candidate = playbackQueue[index + 1]
+              let candidate = trackFollowing(current, repeatCurrent: true) else { return }
         let preparationID = UUID()
         nextPreparationID = preparationID
         isPreparingNextTrack = true
@@ -335,8 +410,12 @@ private final class NativeAudioPlayer: ObservableObject {
                     Task { @MainActor in
                         guard let self else { return }
                         if item.status == .failed {
-                            self.errorMessage = item.error?.localizedDescription
-                                ?? "Nie udało się przygotować następnego utworu."
+                            let error = item.error as NSError?
+                            let httpStatus = item.errorLog()?.events.last?.errorStatusCode ?? 0
+                            let statusDescription = httpStatus > 0 ? ", HTTP \(httpStatus)" : ""
+                            self.errorMessage = error.map {
+                                "Nie można przygotować następnego utworu (\($0.domain) \($0.code)\(statusDescription)): \($0.localizedDescription)"
+                            } ?? "Nie można przygotować następnego utworu\(statusDescription)."
                         } else if item.status == .readyToPlay, self.waitingForNextTrack {
                             self.startCrossfade(duration: 1.5)
                         }
@@ -397,7 +476,57 @@ private final class NativeAudioPlayer: ObservableObject {
         prepareNextTrackIfNeeded()
     }
 
+    private func playFromQueue(_ track: Track) {
+        errorMessage = nil
+        Task {
+            do {
+                try await play(track)
+            } catch {
+                errorMessage = "Nie można otworzyć utworu: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func cancelPreparedTransition() {
+        if crossfadeStartedAt != nil {
+            player?.volume = 1
+        }
+        clearPreparedNextTrack()
+    }
+
+    private func trackFollowing(_ track: Track, repeatCurrent: Bool) -> Track? {
+        if repeatCurrent, repeatMode == .one {
+            return track
+        }
+        guard let index = playbackQueue.firstIndex(where: { $0.id == track.id }) else {
+            return nil
+        }
+        let nextIndex = index + 1
+        if playbackQueue.indices.contains(nextIndex) {
+            return playbackQueue[nextIndex]
+        }
+        if repeatMode == .all {
+            return playbackQueue.first
+        }
+        return nil
+    }
+
+    private func shuffleQueue(keeping current: Track?) {
+        guard !catalogQueue.isEmpty else {
+            playbackQueue = []
+            return
+        }
+        let remaining = catalogQueue.filter { $0.id != current?.id }.shuffled()
+        if let current {
+            playbackQueue = [current] + remaining
+        } else {
+            playbackQueue = remaining
+        }
+    }
+
     private func clearPreparedNextTrack() {
+        nextPreparationID = UUID()
+        isPreparingNextTrack = false
         nextStatusObservation?.invalidate()
         nextStatusObservation = nil
         nextPlayer?.pause()
@@ -826,21 +955,72 @@ private struct PlayerView: View {
                     Text(model.currentTrack?.title ?? "Wybierz utwór")
                         .font(.subheadline.weight(.bold))
                         .lineLimit(1)
-                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : "Crossfade DJ • 6 s")
+                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : playbackStatus)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
+                Spacer(minLength: 8)
+                if model.currentTrack != nil {
+                    Image(systemName: "waveform")
+                        .foregroundStyle(green)
+                        .accessibilityLabel("Odtwarzany utwór")
+                }
+            }
+            HStack(spacing: 0) {
+                Button {
+                    model.audioPlayer.toggleShuffle()
+                } label: {
+                    Image(systemName: "shuffle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(model.audioPlayer.isShuffleEnabled ? green : .secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityLabel(model.audioPlayer.isShuffleEnabled ? "Wyłącz losowe odtwarzanie" : "Włącz losowe odtwarzanie")
+
+                Button {
+                    model.audioPlayer.playPrevious()
+                } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .disabled(model.currentTrack == nil)
+                .accessibilityLabel("Poprzedni utwór")
+
                 Button {
                     model.audioPlayer.togglePlayback()
                 } label: {
                     Image(systemName: model.audioPlayer.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.title2)
+                        .font(.system(size: 23, weight: .bold))
                         .foregroundStyle(.black)
-                        .frame(width: 52, height: 52)
+                        .frame(width: 54, height: 54)
                         .background(green, in: Circle())
                 }
                 .disabled(model.currentTrack == nil || model.audioPlayer.isLoading)
+                .frame(maxWidth: .infinity)
+                .accessibilityLabel(model.audioPlayer.isPlaying ? "Wstrzymaj" : "Odtwórz")
+
+                Button {
+                    model.audioPlayer.playNext()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 20, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                }
+                .disabled(model.currentTrack == nil)
+                .accessibilityLabel("Następny utwór")
+
+                Button {
+                    model.audioPlayer.cycleRepeatMode()
+                } label: {
+                    Image(systemName: model.audioPlayer.repeatMode.symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(model.audioPlayer.repeatMode == .off ? .secondary : green)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                }
+                .accessibilityLabel(model.audioPlayer.repeatMode.title)
             }
             Slider(
                 value: $seekValue,
@@ -865,6 +1045,18 @@ private struct PlayerView: View {
         .padding(.top, 12)
         .padding(.bottom, 10)
         .background(Color.black.opacity(0.86))
+    }
+
+    private var playbackStatus: String {
+        let transition = "Przejście DJ • 6 s"
+        switch model.audioPlayer.repeatMode {
+        case .off:
+            return transition
+        case .all:
+            return "Powtarzanie kolejki • \(transition)"
+        case .one:
+            return "Powtarzanie utworu • \(transition)"
+        }
     }
 
     private func timeString(_ seconds: TimeInterval) -> String {
