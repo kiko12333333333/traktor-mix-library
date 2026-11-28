@@ -125,7 +125,7 @@ final class BassDSP {
     private var channelCount = 0
     private var highPass28: [[Biquad]] = []
     private var lowPass120: [[Biquad]] = []
-    private var lowPass200: [Biquad] = []
+    private var lowPass200: [[Biquad]] = []
     private var equalizers: [[Biquad]] = []
     private var compressorEnvelope: Float = 0
     private var compressorAttack: Float = 0
@@ -154,8 +154,8 @@ final class BassDSP {
         highPass28 = (0..<channelCount).map { _ in [highPass, highPass] }
         lowPass120 = (0..<channelCount).map { _ in [lowPass, lowPass] }
         lowPass200 = [
-            Biquad.lowPass(sampleRate: sampleRate, frequency: 200, q: q),
-            Biquad.lowPass(sampleRate: sampleRate, frequency: 200, q: q)
+            [Biquad.lowPass(sampleRate: sampleRate, frequency: 200, q: q)],
+            [Biquad.lowPass(sampleRate: sampleRate, frequency: 200, q: q)]
         ]
         equalizers = (0..<channelCount).map { _ in
             [
@@ -238,7 +238,12 @@ final class BassDSP {
         let limitedRight = softLimit(compressedRight)
         let limitedPeak = max(abs(limitedLeft), abs(limitedRight))
         let inputPeak = max(abs(leftWithHarmonics), abs(rightWithHarmonics))
-        let totalGain = inputPeak > 0 ? limitedPeak / inputPeak : 1
+        let totalGain: Float
+        if inputPeak > 0 {
+            totalGain = limitedPeak / inputPeak
+        } else {
+            totalGain = 1
+        }
         lastGainReduction = min(1, max(0, totalGain))
         return BassStereoFrame(left: limitedLeft, right: limitedRight)
     }
