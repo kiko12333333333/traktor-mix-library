@@ -1,0 +1,14 @@
+[target.aarch64-linux-android]
+linker = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\aarch64-linux-android24-clang.cmd"
+ar = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\llvm-ar.exe"
+rustflags = ["-C", "link-arg=-landroid", "-C", "link-arg=-llog"]
+
+[target.armv7-linux-androideabi]
+linker = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\armv7a-linux-androideabi24-clang.cmd"
+ar = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\llvm-ar.exe"
+rustflags = ["-C", "link-arg=-landroid", "-C", "link-arg=-llog"]
+
+[target.x86_64-linux-android]
+linker = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\x86_64-linux-android24-clang.cmd"
+ar = "C:\\Program Files (x86)\\Android\\AndroidNDK\\android-ndk-r27c\\toolchains\\llvm\\prebuilt\\windows-x86_64\\bin\\llvm-ar.exe"
+rustflags = ["-C", "link-arg=-landroid", "-C", "link-arg=-llog"]

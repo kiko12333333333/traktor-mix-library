@@ -1,0 +1,12 @@
+/target
+android/build/
+android/base.apk
+android/resources.arsc
+android/unsigned.apk
+android/aligned.apk
+android/shot*.png
+android/ollie.keystore
+android/__pycache__/
+android/*.idsig
+dist/*.exe
+dist/*.apk
