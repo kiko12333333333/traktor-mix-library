@@ -72,8 +72,7 @@ private final class NativeAudioPlayer: ObservableObject {
     @Published private(set) var errorMessage: String?
     @Published private(set) var currentTrack: Track?
 
-    private let bassProcessor = StreamBassProcessor()
-    private let maxBassStrength: Double = 1.5
+    private let bassSettings = BassSettings()
     private let crossfadeDuration: TimeInterval = 6
     var onCurrentTrackChanged: ((Track?) -> Void)?
     private var player: AVPlayer?
@@ -93,6 +92,10 @@ private final class NativeAudioPlayer: ObservableObject {
     private var waitingForNextTrack = false
     private var isPreparingNextTrack = false
     private var nextPreparationID = UUID()
+
+    var bassReductionDB: Double {
+        bassSettings.reductionDB
+    }
 
     init() {
         configureAudioSession()
@@ -173,7 +176,7 @@ private final class NativeAudioPlayer: ObservableObject {
     func setBassBoost(enabled: Bool) {
         guard bassBoostEnabled != enabled else { return }
         bassBoostEnabled = enabled
-        bassProcessor.set(enabled: enabled, strength: maxBassStrength)
+        bassSettings.set(enabled: enabled)
         guard let currentTrack else { return }
         let resume = isPlaying
         let position = currentTime
@@ -256,7 +259,7 @@ private final class NativeAudioPlayer: ObservableObject {
         var tap: MTAudioProcessingTap?
         if applyBassBoost {
             let parameters = AVMutableAudioMixInputParameters(track: audioTrack)
-            let processorTap = try makeStreamingBassTap(for: bassProcessor)
+            let processorTap = try makeStreamingBassTap(for: StreamBassProcessor(settings: bassSettings))
             parameters.audioTapProcessor = processorTap
             let mix = AVMutableAudioMix()
             mix.inputParameters = [parameters]
@@ -435,64 +438,110 @@ private final class NativeAudioPlayer: ObservableObject {
     }
 }
 
-private final class StreamBassProcessor {
-    private let settingsLock = NSLock()
+private final class BassSettings {
+    private let lock = NSLock()
     private var enabled = false
-    private var strength: Float = 1
-    private var sampleRate: Double = 44_100
-    private var channelCount = 2
-    private var low320: [Float] = []
-    private var low120: [Float] = []
+    private var currentReductionDB = 0.0
+
+    func set(enabled: Bool) {
+        lock.lock()
+        self.enabled = enabled
+        if !enabled {
+            currentReductionDB = 0
+        }
+        lock.unlock()
+    }
+
+    func isEnabled() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return enabled
+    }
+
+    func setReductionDB(_ value: Double) {
+        lock.lock()
+        currentReductionDB = value
+        lock.unlock()
+    }
+
+    var reductionDB: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentReductionDB
+    }
+}
+
+private final class StreamBassProcessor {
+    private let settings: BassSettings
+    private let dsp = BassDSP()
+    private var channelCount = 0
     private var supportsFloat32 = false
 
-    func set(enabled: Bool, strength: Double) {
-        settingsLock.lock()
-        self.enabled = enabled
-        self.strength = Float(min(max(strength, 0), 1.5))
-        settingsLock.unlock()
+    init(settings: BassSettings) {
+        self.settings = settings
     }
 
     func prepare(format: AudioStreamBasicDescription) {
-        sampleRate = format.mSampleRate
-        channelCount = max(1, Int(format.mChannelsPerFrame))
+        channelCount = Int(format.mChannelsPerFrame)
         supportsFloat32 = format.mFormatID == kAudioFormatLinearPCM
             && format.mFormatFlags & kAudioFormatFlagIsFloat != 0
             && format.mBitsPerChannel == 32
-        low320 = Array(repeating: 0, count: channelCount)
-        low120 = Array(repeating: 0, count: channelCount)
+            && (1...2).contains(channelCount)
+        guard supportsFloat32 else { return }
+        dsp.prepare(sampleRate: format.mSampleRate, channelCount: channelCount)
     }
 
     func process(_ audioBuffers: UnsafeMutableAudioBufferListPointer) {
-        settingsLock.lock()
-        let isEnabled = enabled
-        let amount = strength
-        settingsLock.unlock()
-        guard supportsFloat32, isEnabled, amount > 0, sampleRate > 0 else { return }
+        guard supportsFloat32, settings.isEnabled() else {
+            settings.setReductionDB(0)
+            return
+        }
 
-        let alpha320 = Float(1 - exp(-2 * Double.pi * 320 / sampleRate))
-        let alpha120 = Float(1 - exp(-2 * Double.pi * 120 / sampleRate))
-        let isInterleaved = audioBuffers.count == 1 && audioBuffers[0].mNumberChannels > 1
-        for (bufferIndex, buffer) in audioBuffers.enumerated() {
-            guard let data = buffer.mData else { continue }
-            let sampleCount = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
+        var maximumGainReduction: Float = 1
+        if audioBuffers.count == 1, let data = audioBuffers[0].mData {
+            let sampleCount = Int(audioBuffers[0].mDataByteSize) / MemoryLayout<Float>.size
             let samples = data.assumingMemoryBound(to: Float.self)
-            for sampleIndex in 0..<sampleCount {
-                let channel = isInterleaved ? sampleIndex % channelCount : min(bufferIndex, channelCount - 1)
-                let input = samples[sampleIndex].isFinite ? samples[sampleIndex] : 0
-                low320[channel] += alpha320 * (input - low320[channel])
-                low120[channel] += alpha120 * (input - low120[channel])
-                let boosted = (input + low320[channel] * 4.5 * amount + low120[channel] * 1.6 * amount) * 1.6
-                samples[sampleIndex] = Self.softLimit(boosted)
+            if channelCount == 2, audioBuffers[0].mNumberChannels > 1 {
+                let frameCount = sampleCount / 2
+                for frame in 0..<frameCount {
+                    let index = frame * 2
+                    let left = samples[index].isFinite ? samples[index] : 0
+                    let right = samples[index + 1].isFinite ? samples[index + 1] : 0
+                    let output = dsp.process(left: left, right: right)
+                    samples[index] = output.left
+                    samples[index + 1] = output.right
+                    maximumGainReduction = min(maximumGainReduction, dsp.gainReduction)
+                }
+            } else if channelCount == 1 {
+                for index in 0..<sampleCount {
+                    let input = samples[index].isFinite ? samples[index] : 0
+                    let output = dsp.process(left: input, right: input)
+                    samples[index] = output.left
+                    maximumGainReduction = min(maximumGainReduction, dsp.gainReduction)
+                }
+            }
+        } else if channelCount == 2, audioBuffers.count >= 2,
+                  let leftData = audioBuffers[0].mData,
+                  let rightData = audioBuffers[1].mData {
+            let leftSamples = leftData.assumingMemoryBound(to: Float.self)
+            let rightSamples = rightData.assumingMemoryBound(to: Float.self)
+            let frameCount = min(
+                Int(audioBuffers[0].mDataByteSize),
+                Int(audioBuffers[1].mDataByteSize)
+            ) / MemoryLayout<Float>.size
+            for frame in 0..<frameCount {
+                let left = leftSamples[frame].isFinite ? leftSamples[frame] : 0
+                let right = rightSamples[frame].isFinite ? rightSamples[frame] : 0
+                let output = dsp.process(left: left, right: right)
+                leftSamples[frame] = output.left
+                rightSamples[frame] = output.right
+                maximumGainReduction = min(maximumGainReduction, dsp.gainReduction)
             }
         }
-    }
-
-    private static func softLimit(_ sample: Float) -> Float {
-        let knee: Float = 0.82
-        let magnitude = abs(sample)
-        guard magnitude > knee else { return sample }
-        let limited = knee + (1 - knee) * tanh((magnitude - knee) / (1 - knee))
-        return sample.sign == .minus ? -limited : limited
+        let reductionDB = maximumGainReduction > 0 && maximumGainReduction < 1
+            ? -20 * Foundation.log10(Double(maximumGainReduction))
+            : 0
+        settings.setReductionDB(reductionDB)
     }
 }
 
@@ -711,6 +760,11 @@ private struct PlayerView: View {
             }
             .buttonStyle(.plain)
 
+            if model.isBassBoostEnabled {
+                Text("Redukcja w bloku audio: \(String(format: "%.1f", model.audioPlayer.bassReductionDB)) dB")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
             Text("Głośność reguluj przyciskami iPhone’a • crossfade DJ 6 s")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)

@@ -18,6 +18,11 @@ jobs:
           xcodebuild \
             -project ios/TraktorMixi.xcodeproj \
             -list 2>&1 | tee "$RUNNER_TEMP/project.log"
+      - name: Test Bass DSP
+        run: |
+          swiftc ios/TraktorMixi/BassDSP.swift ios/Tests/BassDSPTests.swift \
+            -o "$RUNNER_TEMP/BassDSPTests"
+          "$RUNNER_TEMP/BassDSPTests"
       - name: Build unsigned iOS app
         run: |
           set -o pipefail
