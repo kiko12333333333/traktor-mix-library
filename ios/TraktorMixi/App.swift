@@ -166,10 +166,9 @@ private final class NativeAudioPlayer: ObservableObject {
     private func configureAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .default, options: [.allowBluetoothA2DP, .allowAirPlay])
-            try session.setActive(true)
+            try session.setCategory(.playback, mode: .default)
         } catch {
-            errorMessage = "Nie można skonfigurować wyjścia audio: \(error.localizedDescription)"
+            errorMessage = "Nie można ustawić kategorii audio: \(error.localizedDescription)"
         }
     }
 
@@ -243,6 +242,7 @@ private final class NativeAudioPlayer: ObservableObject {
 
     private func startEngineIfNeeded() throws {
         if !engine.isRunning {
+            try AVAudioSession.sharedInstance().setActive(true)
             try engine.start()
         }
     }
