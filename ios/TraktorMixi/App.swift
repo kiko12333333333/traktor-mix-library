@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Combine
 import SwiftUI
 
@@ -78,7 +79,13 @@ private final class NativeAudioPlayer: ObservableObject {
     private let subFilter = AVAudioUnitEQ(numberOfBands: 1)
     private let subGain = AVAudioUnitEQ(numberOfBands: 0)
     private let outputGain = AVAudioUnitEQ(numberOfBands: 0)
-    private let limiter = AVAudioUnitDynamicsProcessor()
+    private let limiter: AVAudioUnitEffect = {
+        var description = AudioComponentDescription()
+        description.componentType = kAudioUnitType_Effect
+        description.componentSubType = kAudioUnitSubType_PeakLimiter
+        description.componentManufacturer = kAudioUnitManufacturer_Apple
+        return AVAudioUnitEffect(audioComponentDescription: description)
+    }()
     private var audioFile: AVAudioFile?
     private var graphFormat: AVAudioFormat?
     private var currentTask: Task<Void, Error>?
@@ -186,14 +193,10 @@ private final class NativeAudioPlayer: ObservableObject {
         subFilter.bands[0].frequency = 120
         subFilter.bands[0].bandwidth = 1
 
-        limiter.threshold = -1
-        limiter.headRoom = 0.1
-        limiter.expansionRatio = 1
-        limiter.expansionThreshold = -80
-        limiter.attackTime = 0.001
-        limiter.releaseTime = 0.05
-        limiter.compressionRatio = 20
-        limiter.masterGain = 0
+        limiter.auAudioUnit.parameterTree?
+            .parameter(withAddress: AUParameterAddress(kLimiterParam_AttackTime))?.value = 0.001
+        limiter.auAudioUnit.parameterTree?
+            .parameter(withAddress: AUParameterAddress(kLimiterParam_DecayTime))?.value = 0.05
 
         updateBassGraph()
     }
