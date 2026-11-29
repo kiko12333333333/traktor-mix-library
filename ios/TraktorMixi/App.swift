@@ -2,6 +2,7 @@ import AVFoundation
 import AudioToolbox
 import Combine
 import MediaToolbox
+import MediaPlayer
 import SwiftUI
 
 private let releaseURL = URL(
@@ -101,6 +102,8 @@ private final class NativeAudioPlayer: ObservableObject {
     private var itemStatusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
     private var activePlaybackRequest = UUID()
+    private var progressObserver: Any?
+    private weak var progressObserverPlayer: AVPlayer?
     private var catalogQueue: [Track] = []
     private var playbackQueue: [Track] = []
     private var nextPlayer: AVPlayer?
@@ -120,6 +123,7 @@ private final class NativeAudioPlayer: ObservableObject {
 
     init() {
         configureAudioSession()
+        configureLockScreenControls()
     }
 
     func setQueue(_ tracks: [Track]) {
@@ -193,6 +197,7 @@ private final class NativeAudioPlayer: ObservableObject {
             let streamingPlayer = AVPlayer(playerItem: prepared.item)
             streamingPlayer.volume = 1
             player = streamingPlayer
+            observeProgress(of: streamingPlayer)
             observeCurrentItem(prepared.item)
             if time > 0 {
                 await streamingPlayer.seek(
@@ -208,6 +213,7 @@ private final class NativeAudioPlayer: ObservableObject {
                 streamingPlayer.play()
                 isPlaying = true
             }
+            updateNowPlayingInfo()
             errorMessage = nil
             prepareNextTrackIfNeeded()
         } catch {
@@ -220,24 +226,35 @@ private final class NativeAudioPlayer: ObservableObject {
     }
 
     func togglePlayback() {
-        guard let player else { return }
         if isPlaying {
-            player.pause()
-            nextPlayer?.pause()
-            isPlaying = false
+            pausePlayback()
         } else {
-            do {
-                try AVAudioSession.sharedInstance().setActive(true)
-                player.play()
-                if crossfadeStartedAt != nil {
-                    nextPlayer?.play()
-                }
-                isPlaying = true
-                errorMessage = nil
-            } catch {
-                errorMessage = "Nie można uruchomić audio: \(error.localizedDescription)"
-            }
+            resumePlayback()
         }
+    }
+
+    private func resumePlayback() {
+        guard let player, !isPlaying else { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            player.play()
+            if crossfadeStartedAt != nil {
+                nextPlayer?.play()
+            }
+            isPlaying = true
+            updateNowPlayingInfo()
+            errorMessage = nil
+        } catch {
+            errorMessage = "Nie można uruchomić audio: \(error.localizedDescription)"
+        }
+    }
+
+    private func pausePlayback() {
+        guard let player, isPlaying else { return }
+        player.pause()
+        nextPlayer?.pause()
+        isPlaying = false
+        updateNowPlayingInfo()
     }
 
     func setBassBoost(enabled: Bool) {
@@ -288,6 +305,7 @@ private final class NativeAudioPlayer: ObservableObject {
         isPlaying = player.timeControlStatus == .playing
         isLoading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
         updateCrossfade()
+        updateNowPlayingInfo()
 
         guard duration > 0, let currentTrack else { return }
         let remaining = duration - currentTime
@@ -308,6 +326,87 @@ private final class NativeAudioPlayer: ObservableObject {
         } catch {
             errorMessage = "Nie można ustawić kategorii audio: \(error.localizedDescription)"
         }
+    }
+
+    private func configureLockScreenControls() {
+        let commands = MPRemoteCommandCenter.shared()
+        commands.playCommand.isEnabled = true
+        commands.pauseCommand.isEnabled = true
+        commands.togglePlayPauseCommand.isEnabled = true
+        commands.nextTrackCommand.isEnabled = true
+        commands.previousTrackCommand.isEnabled = true
+        commands.changePlaybackPositionCommand.isEnabled = true
+
+        commands.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.resumePlayback()
+            }
+            return .success
+        }
+        commands.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isPlaying else { return }
+                self.togglePlayback()
+            }
+            return .success
+        }
+        commands.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.togglePlayback()
+            }
+            return .success
+        }
+        commands.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.playNext()
+            }
+            return .success
+        }
+        commands.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                self?.playPrevious()
+            }
+            return .success
+        }
+        commands.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            Task { @MainActor in
+                self?.seek(to: event.positionTime)
+            }
+            return .success
+        }
+    }
+
+    private func observeProgress(of player: AVPlayer) {
+        if let progressObserver, let progressObserverPlayer {
+            progressObserverPlayer.removeTimeObserver(progressObserver)
+        }
+        progressObserverPlayer = player
+        progressObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                self.refreshTime()
+            }
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        guard let currentTrack else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var information = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
+        information[MPMediaItemPropertyTitle] = currentTrack.title
+        information[MPMediaItemPropertyAlbumTitle] = "Traktor Mixy"
+        information[MPMediaItemPropertyPlaybackDuration] = duration
+        information[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+        information[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = information
     }
 
     private func makePlayer(for track: Track, applyBassBoost: Bool) async throws -> PreparedStream {
@@ -470,9 +569,11 @@ private final class NativeAudioPlayer: ObservableObject {
         let incomingDuration = CMTimeGetSeconds(incomingItem.duration)
         duration = incomingDuration.isFinite && incomingDuration > 0 ? incomingDuration : 0
         currentTime = max(0, CMTimeGetSeconds(incomingPlayer.currentTime()))
+        observeProgress(of: incomingPlayer)
         observeCurrentItem(incomingItem)
         clearPreparedNextTrack()
         isPlaying = true
+        updateNowPlayingInfo()
         prepareNextTrackIfNeeded()
     }
 
@@ -555,6 +656,11 @@ private final class NativeAudioPlayer: ObservableObject {
         }
         player?.pause()
         player?.replaceCurrentItem(with: nil)
+        if let progressObserver, let progressObserverPlayer {
+            progressObserverPlayer.removeTimeObserver(progressObserver)
+        }
+        progressObserver = nil
+        progressObserverPlayer = nil
         playerItem?.cancelPendingSeeks()
         player = nil
         playerItem = nil
@@ -564,6 +670,7 @@ private final class NativeAudioPlayer: ObservableObject {
         isPlaying = false
         currentTime = 0
         duration = 0
+        updateNowPlayingInfo()
     }
 }
 
