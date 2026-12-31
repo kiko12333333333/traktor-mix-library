@@ -116,6 +116,8 @@ private final class NativeAudioPlayer: ObservableObject {
     private var waitingForNextTrack = false
     private var isPreparingNextTrack = false
     private var nextPreparationID = UUID()
+    private var lastNowPlayingElapsed: TimeInterval = -1
+    private var lastNowPlayingRate: Double = -1
 
     var bassReductionDB: Double {
         bassSettings.reductionDB
@@ -187,6 +189,7 @@ private final class NativeAudioPlayer: ObservableObject {
             }
         }
         stopCurrentItem()
+        setCurrentTrack(track)
 
         do {
             let prepared = try await makePlayer(for: track, applyBassBoost: bassBoostEnabled)
@@ -213,7 +216,7 @@ private final class NativeAudioPlayer: ObservableObject {
                 streamingPlayer.play()
                 isPlaying = true
             }
-            updateNowPlayingInfo()
+            updateNowPlayingInfo(force: true)
             errorMessage = nil
             prepareNextTrackIfNeeded()
         } catch {
@@ -242,7 +245,7 @@ private final class NativeAudioPlayer: ObservableObject {
                 nextPlayer?.play()
             }
             isPlaying = true
-            updateNowPlayingInfo()
+            updateNowPlayingInfo(force: true)
             errorMessage = nil
         } catch {
             errorMessage = "Nie można uruchomić audio: \(error.localizedDescription)"
@@ -254,7 +257,7 @@ private final class NativeAudioPlayer: ObservableObject {
         player.pause()
         nextPlayer?.pause()
         isPlaying = false
-        updateNowPlayingInfo()
+        updateNowPlayingInfo(force: true)
     }
 
     func setBassBoost(enabled: Bool) {
@@ -288,22 +291,32 @@ private final class NativeAudioPlayer: ObservableObject {
             toleranceAfter: .zero
         )
         currentTime = safeTime
+        updateNowPlayingInfo(force: true)
     }
 
     func refreshTime() {
         guard let player else { return }
         let seconds = CMTimeGetSeconds(player.currentTime())
         if seconds.isFinite {
-            currentTime = max(0, seconds)
+            let nextTime = max(0, seconds)
+            if abs(currentTime - nextTime) >= 0.05 {
+                currentTime = nextTime
+            }
         }
         if let item = player.currentItem {
             let itemSeconds = CMTimeGetSeconds(item.duration)
-            if itemSeconds.isFinite, itemSeconds > 0 {
+            if itemSeconds.isFinite, itemSeconds > 0, abs(duration - itemSeconds) >= 0.05 {
                 duration = itemSeconds
             }
         }
-        isPlaying = player.timeControlStatus == .playing
-        isLoading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        let playing = player.timeControlStatus == .playing
+        if isPlaying != playing {
+            isPlaying = playing
+        }
+        let loading = player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+        if isLoading != loading {
+            isLoading = loading
+        }
         updateCrossfade()
         updateNowPlayingInfo()
 
@@ -389,23 +402,32 @@ private final class NativeAudioPlayer: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                guard let self else { return }
-                self.refreshTime()
+                self?.refreshTime()
             }
         }
     }
 
-    private func updateNowPlayingInfo() {
+    private func updateNowPlayingInfo(force: Bool = false) {
         guard let currentTrack else {
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            lastNowPlayingElapsed = -1
+            lastNowPlayingRate = -1
             return
         }
+        let rate = isPlaying ? 1.0 : 0.0
+        if !force,
+           rate == lastNowPlayingRate,
+           abs(currentTime - lastNowPlayingElapsed) < 1 {
+            return
+        }
+        lastNowPlayingElapsed = currentTime
+        lastNowPlayingRate = rate
         var information = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
         information[MPMediaItemPropertyTitle] = currentTrack.title
         information[MPMediaItemPropertyAlbumTitle] = "Traktor Mixy"
         information[MPMediaItemPropertyPlaybackDuration] = duration
         information[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-        information[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        information[MPNowPlayingInfoPropertyPlaybackRate] = rate
         MPNowPlayingInfoCenter.default().nowPlayingInfo = information
     }
 
@@ -573,7 +595,7 @@ private final class NativeAudioPlayer: ObservableObject {
         observeCurrentItem(incomingItem)
         clearPreparedNextTrack()
         isPlaying = true
-        updateNowPlayingInfo()
+        updateNowPlayingInfo(force: true)
         prepareNextTrackIfNeeded()
     }
 
@@ -670,7 +692,7 @@ private final class NativeAudioPlayer: ObservableObject {
         isPlaying = false
         currentTime = 0
         duration = 0
-        updateNowPlayingInfo()
+        updateNowPlayingInfo(force: true)
     }
 }
 
@@ -839,16 +861,35 @@ private final class PlayerModel: ObservableObject {
     @Published private(set) var currentTrack: Track?
     @Published private(set) var errorMessage: String?
     @Published private(set) var isLoadingCatalog = true
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isBuffering = false
     @Published var isBassBoostEnabled = false {
         didSet { audioPlayer.setBassBoost(enabled: isBassBoostEnabled) }
     }
 
     let audioPlayer = NativeAudioPlayer()
+    private var bag = Set<AnyCancellable>()
 
     init() {
         audioPlayer.onCurrentTrackChanged = { [weak self] track in
             self?.currentTrack = track
         }
+        audioPlayer.$isPlaying
+            .removeDuplicates()
+            .sink { [weak self] playing in self?.isPlaying = playing }
+            .store(in: &bag)
+        audioPlayer.$isLoading
+            .removeDuplicates()
+            .sink { [weak self] loading in self?.isBuffering = loading }
+            .store(in: &bag)
+        audioPlayer.$errorMessage
+            .removeDuplicates()
+            .sink { [weak self] message in
+                if let message {
+                    self?.errorMessage = message
+                }
+            }
+            .store(in: &bag)
     }
 
     var filteredTracks: [Track] {
@@ -909,266 +950,433 @@ struct TraktorMixiApp: App {
     }
 }
 
-private struct PlayerView: View {
-    @StateObject private var model = PlayerModel()
-    @State private var seekValue = 0.0
-    @State private var isSeeking = false
-    private let green = Color(red: 0.12, green: 0.84, blue: 0.36)
+private enum MixTheme {
+    static let green = Color(red: 0.114, green: 0.725, blue: 0.329)
+    static let background = Color(red: 0.07, green: 0.07, blue: 0.07)
+    static let muted = Color(red: 0.70, green: 0.70, blue: 0.70)
+}
+
+private extension View {
+    @ViewBuilder
+    func liquidGlass(cornerRadius: CGFloat, interactive: Bool = false) -> some View {
+        if #available(iOS 26.0, *) {
+            if interactive {
+                glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            } else {
+                glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            }
+        } else {
+            background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(.white.opacity(0.16), lineWidth: 1)
+                }
+        }
+    }
+}
+
+private func mixTimeString(_ seconds: TimeInterval) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "0:00" }
+    let whole = Int(seconds)
+    return "\(whole / 60):\(String(format: "%02d", whole % 60))"
+}
+
+private func mixArtworkColors(for title: String) -> [Color] {
+    let hash = title.unicodeScalars.reduce(0) { $0 &+ Int($1.value) }
+    let hue = Double(hash % 360) / 360
+    return [
+        Color(hue: hue, saturation: 0.55, brightness: 0.42),
+        Color(hue: (hue + 0.12).truncatingRemainder(dividingBy: 1), saturation: 0.7, brightness: 0.22)
+    ]
+}
+
+private struct MixArtwork: View {
+    let title: String
+    var playing = false
+    var size: CGFloat = 48
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            searchField
-            bassPanel
-            if let error = model.errorMessage ?? model.audioPlayer.errorMessage {
-                Text(error)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal)
-                    .padding(.vertical, 8)
-            }
-            trackList
-            playbackPanel
+        ZStack {
+            LinearGradient(colors: mixArtworkColors(for: title), startPoint: .topLeading, endPoint: .bottomTrailing)
+            Image(systemName: playing ? "waveform" : "music.note")
+                .font(.system(size: size * 0.34, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
         }
-        .background(Color(red: 0.035, green: 0.045, blue: 0.04))
-        .task { await model.loadCatalog() }
-        .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
-            model.audioPlayer.refreshTime()
-            if !isSeeking {
-                seekValue = model.audioPlayer.currentTime
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.12, style: .continuous))
+    }
+}
+
+private struct PlayerView: View {
+    @StateObject private var model = PlayerModel()
+    @State private var showNowPlaying = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            MixTheme.background.ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                searchField
+                if let error = model.errorMessage {
+                    Text(error)
+                        .font(.footnote)
+                        .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.bottom, 8)
+                }
+                trackList
             }
+            if model.currentTrack != nil {
+                MiniPlayerBar(model: model, player: model.audioPlayer) {
+                    showNowPlaying = true
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+            }
+        }
+        .task { await model.loadCatalog() }
+        .fullScreenCover(isPresented: $showNowPlaying) {
+            NowPlayingView(model: model, player: model.audioPlayer, isPresented: $showNowPlaying)
         }
     }
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline) {
+        HStack(alignment: .bottom) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("TRAKTOR MIXY")
                     .font(.caption.weight(.bold))
-                    .tracking(1.5)
-                    .foregroundStyle(green)
-                Text("Dźwięk")
+                    .tracking(1.4)
+                    .foregroundStyle(MixTheme.green)
+                Text("Twoja biblioteka")
                     .font(.largeTitle.bold())
+                    .foregroundStyle(.white)
             }
             Spacer()
             Text(model.isLoadingCatalog ? "Ładowanie…" : "\(model.tracks.count) utworów")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(MixTheme.muted)
         }
         .padding(.horizontal, 20)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.top, 10)
+        .padding(.bottom, 14)
     }
 
     private var searchField: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-            TextField("Szukaj utworu", text: $model.search)
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(MixTheme.muted)
+            TextField("Czego chcesz posłuchać?", text: $model.search)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .foregroundStyle(.white)
         }
-        .padding(14)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .liquidGlass(cornerRadius: 14, interactive: true)
         .padding(.horizontal, 16)
-        .padding(.bottom, 12)
-    }
-
-    private var bassPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                model.isBassBoostEnabled.toggle()
-            } label: {
-                HStack(spacing: 10) {
-                    Image(systemName: "waveform")
-                    Text(model.isBassBoostEnabled ? "Bass Boost MAX — WŁĄCZONY" : "Włącz Bass Boost MAX")
-                        .font(.headline)
-                    Spacer()
-                    Image(systemName: model.isBassBoostEnabled ? "checkmark.circle.fill" : "bolt.fill")
-                }
-                .foregroundStyle(model.isBassBoostEnabled ? .black : green)
-                .padding(.vertical, 12)
-                .padding(.horizontal, 14)
-                .background(
-                    model.isBassBoostEnabled ? green : green.opacity(0.12),
-                    in: RoundedRectangle(cornerRadius: 12)
-                )
-            }
-            .buttonStyle(.plain)
-
-            if model.isBassBoostEnabled {
-                Text("Redukcja w bloku audio: \(String(format: "%.1f", model.audioPlayer.bassReductionDB)) dB")
-                    .font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-            Text("Głośność reguluj przyciskami iPhone’a • crossfade DJ 6 s")
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-        }
-        .padding(16)
-        .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
+        .padding(.bottom, 10)
     }
 
     private var trackList: some View {
         Group {
             if model.isLoadingCatalog && model.tracks.isEmpty {
                 ProgressView("Pobieranie biblioteki…")
+                    .tint(MixTheme.green)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.filteredTracks.isEmpty {
+                Text("Nie znaleziono utworów.")
+                    .foregroundStyle(MixTheme.muted)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                List(model.filteredTracks) { track in
-                    Button {
-                        model.play(track)
-                    } label: {
-                        HStack(spacing: 12) {
-                            Image(systemName: model.currentTrack == track && model.audioPlayer.isPlaying
-                                  ? "waveform"
-                                  : "music.note")
-                                .foregroundStyle(green)
-                                .frame(width: 38, height: 38)
-                                .background(green.opacity(0.12), in: RoundedRectangle(cornerRadius: 11))
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(track.title)
-                                    .font(.subheadline.weight(.semibold))
-                                    .lineLimit(2)
-                                    .foregroundStyle(.primary)
-                                Text("MP3 • \(ByteCountFormatter.string(fromByteCount: Int64(track.size), countStyle: .file))")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(model.filteredTracks) { track in
+                            Button {
+                                model.play(track)
+                            } label: {
+                                TrackRow(
+                                    track: track,
+                                    isCurrent: model.currentTrack == track,
+                                    isPlaying: model.currentTrack == track && model.isPlaying,
+                                    isBuffering: model.currentTrack == track && model.isBuffering
+                                )
                             }
-                            Spacer(minLength: 4)
-                            if model.currentTrack == track && model.audioPlayer.isLoading {
-                                ProgressView()
-                            }
+                            .buttonStyle(.plain)
                         }
-                        .padding(.vertical, 3)
-                        .contentShape(Rectangle())
                     }
-                    .listRowBackground(Color.clear)
-                    .listRowSeparatorTint(.white.opacity(0.08))
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, model.currentTrack == nil ? 16 : 92)
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .scrollDismissesKeyboard(.interactively)
             }
         }
     }
+}
 
-    private var playbackPanel: some View {
-        VStack(spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(model.currentTrack?.title ?? "Wybierz utwór")
-                        .font(.subheadline.weight(.bold))
-                        .lineLimit(1)
-                    Text(model.audioPlayer.isLoading ? "Łączenie ze strumieniem…" : playbackStatus)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 8)
-                if model.currentTrack != nil {
-                    Image(systemName: "waveform")
-                        .foregroundStyle(green)
-                        .accessibilityLabel("Odtwarzany utwór")
-                }
+private struct TrackRow: View {
+    let track: Track
+    let isCurrent: Bool
+    let isPlaying: Bool
+    let isBuffering: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            MixArtwork(title: track.title, playing: isPlaying, size: 52)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(track.title)
+                    .font(.body.weight(.semibold))
+                    .lineLimit(1)
+                    .foregroundStyle(isCurrent ? MixTheme.green : .white)
+                Text("Traktor Mixy")
+                    .font(.subheadline)
+                    .foregroundStyle(MixTheme.muted)
             }
-            HStack(spacing: 0) {
-                Button {
-                    model.audioPlayer.toggleShuffle()
-                } label: {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(model.audioPlayer.isShuffleEnabled ? green : .secondary)
-                        .frame(maxWidth: .infinity, minHeight: 44)
+            Spacer(minLength: 4)
+            if isBuffering {
+                ProgressView()
+                    .tint(MixTheme.green)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+        .background(isCurrent ? Color.white.opacity(0.06) : Color.clear, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .contentShape(Rectangle())
+    }
+}
+
+private struct MiniPlayerBar: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject var player: NativeAudioPlayer
+    var onOpen: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { proxy in
+                let progress = player.duration > 0 ? min(1, max(0, player.currentTime / player.duration)) : 0
+                Capsule()
+                    .fill(MixTheme.green)
+                    .frame(width: max(8, proxy.size.width * progress), height: 2)
+            }
+            .frame(height: 2)
+            .padding(.horizontal, 14)
+            .padding(.top, 8)
+
+            HStack(spacing: 12) {
+                Button(action: onOpen) {
+                    HStack(spacing: 12) {
+                        MixArtwork(title: model.currentTrack?.title ?? "Mix", playing: player.isPlaying, size: 44)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(model.currentTrack?.title ?? "Wybierz utwór")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(player.isLoading ? "Łączenie…" : "Traktor Mixy")
+                                .font(.caption)
+                                .foregroundStyle(MixTheme.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                    }
                 }
-                .accessibilityLabel(model.audioPlayer.isShuffleEnabled ? "Wyłącz losowe odtwarzanie" : "Włącz losowe odtwarzanie")
+                .buttonStyle(.plain)
 
                 Button {
-                    model.audioPlayer.playPrevious()
+                    player.togglePlayback()
                 } label: {
-                    Image(systemName: "backward.end.fill")
-                        .font(.system(size: 20, weight: .medium))
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 18, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .frame(width: 40, height: 40)
                 }
                 .disabled(model.currentTrack == nil)
-                .accessibilityLabel("Poprzedni utwór")
+                .accessibilityLabel(player.isPlaying ? "Wstrzymaj" : "Odtwórz")
 
                 Button {
-                    model.audioPlayer.togglePlayback()
+                    player.playNext()
                 } label: {
-                    Image(systemName: model.audioPlayer.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 23, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: 54, height: 54)
-                        .background(green, in: Circle())
-                }
-                .disabled(model.currentTrack == nil || model.audioPlayer.isLoading)
-                .frame(maxWidth: .infinity)
-                .accessibilityLabel(model.audioPlayer.isPlaying ? "Wstrzymaj" : "Odtwórz")
-
-                Button {
-                    model.audioPlayer.playNext()
-                } label: {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 20, weight: .medium))
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity, minHeight: 48)
+                        .frame(width: 36, height: 40)
                 }
                 .disabled(model.currentTrack == nil)
                 .accessibilityLabel("Następny utwór")
-
-                Button {
-                    model.audioPlayer.cycleRepeatMode()
-                } label: {
-                    Image(systemName: model.audioPlayer.repeatMode.symbol)
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(model.audioPlayer.repeatMode == .off ? .secondary : green)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .accessibilityLabel(model.audioPlayer.repeatMode.title)
             }
-            Slider(
-                value: $seekValue,
-                in: 0...max(model.audioPlayer.duration, 1),
-                onEditingChanged: { editing in
-                    isSeeking = editing
-                    if !editing {
-                        model.audioPlayer.seek(to: seekValue)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+        }
+        .liquidGlass(cornerRadius: 18, interactive: true)
+    }
+}
+
+private struct NowPlayingView: View {
+    @ObservedObject var model: PlayerModel
+    @ObservedObject var player: NativeAudioPlayer
+    @Binding var isPresented: Bool
+    @State private var seekValue = 0.0
+    @State private var isSeeking = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: mixArtworkColors(for: model.currentTrack?.title ?? "Mix") + [MixTheme.background],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 22) {
+                HStack {
+                    Button {
+                        isPresented = false
+                    } label: {
+                        Image(systemName: "chevron.down")
+                            .font(.title3.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 44)
+                    }
+                    .accessibilityLabel("Zamknij odtwarzacz")
+                    Spacer()
+                    Text("ODTWARZANE")
+                        .font(.caption.weight(.bold))
+                        .tracking(1.2)
+                        .foregroundStyle(.white.opacity(0.8))
+                    Spacer()
+                    Color.clear.frame(width: 44, height: 44)
+                }
+
+                Spacer(minLength: 8)
+
+                MixArtwork(title: model.currentTrack?.title ?? "Mix", playing: player.isPlaying, size: 280)
+                    .padding(18)
+                    .liquidGlass(cornerRadius: 32)
+                    .shadow(color: .black.opacity(0.35), radius: 24, y: 16)
+
+                VStack(spacing: 6) {
+                    Text(model.currentTrack?.title ?? "Wybierz utwór")
+                        .font(.title2.bold())
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    Text("Traktor Mixy")
+                        .font(.subheadline)
+                        .foregroundStyle(MixTheme.muted)
+                    if let error = model.errorMessage {
+                        Text(error)
+                            .font(.footnote)
+                            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45))
+                            .multilineTextAlignment(.center)
                     }
                 }
-            )
-            .tint(green)
-            HStack {
-                Text(timeString(model.audioPlayer.currentTime))
-                Spacer()
-                Text(timeString(model.audioPlayer.duration))
+                .padding(.horizontal, 24)
+
+                VStack(spacing: 6) {
+                    Slider(
+                        value: $seekValue,
+                        in: 0...max(player.duration, 1),
+                        onEditingChanged: { editing in
+                            isSeeking = editing
+                            if !editing {
+                                player.seek(to: seekValue)
+                            }
+                        }
+                    )
+                    .tint(MixTheme.green)
+                    HStack {
+                        Text(mixTimeString(isSeeking ? seekValue : player.currentTime))
+                        Spacer()
+                        Text(mixTimeString(player.duration))
+                    }
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(MixTheme.muted)
+                }
+                .padding(.horizontal, 28)
+
+                HStack {
+                    controlButton("shuffle", active: player.isShuffleEnabled, label: player.isShuffleEnabled ? "Wyłącz losowe odtwarzanie" : "Włącz losowe odtwarzanie") {
+                        player.toggleShuffle()
+                    }
+                    Spacer()
+                    controlButton("backward.end.fill", size: 26, label: "Poprzedni utwór") {
+                        player.playPrevious()
+                    }
+                    Button {
+                        player.togglePlayback()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 74, height: 74)
+                            .background(MixTheme.green, in: Circle())
+                    }
+                    .disabled(model.currentTrack == nil)
+                    .accessibilityLabel(player.isPlaying ? "Wstrzymaj" : "Odtwórz")
+                    controlButton("forward.end.fill", size: 26, label: "Następny utwór") {
+                        player.playNext()
+                    }
+                    Spacer()
+                    controlButton(player.repeatMode.symbol, active: player.repeatMode != .off, label: player.repeatMode.title) {
+                        player.cycleRepeatMode()
+                    }
+                }
+                .padding(.horizontal, 28)
+
+                Button {
+                    model.isBassBoostEnabled.toggle()
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: "waveform")
+                        Text(model.isBassBoostEnabled ? "Bass Boost MAX włączony" : "Bass Boost MAX")
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Image(systemName: model.isBassBoostEnabled ? "checkmark.circle.fill" : "circle")
+                    }
+                    .foregroundStyle(model.isBassBoostEnabled ? .black : .white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .background(model.isBassBoostEnabled ? MixTheme.green : Color.clear)
+                    .liquidGlass(cornerRadius: 16, interactive: true)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 24)
+
+                if model.isBassBoostEnabled {
+                    Text("Redukcja w bloku audio: \(String(format: "%.1f", player.bassReductionDB)) dB")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(MixTheme.muted)
+                }
+
+                Text("Głośność reguluj przyciskami iPhone’a")
+                    .font(.caption2)
+                    .foregroundStyle(.white.opacity(0.45))
+
+                Spacer(minLength: 12)
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .padding(.top, 8)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-        .background(Color.black.opacity(0.86))
-    }
-
-    private var playbackStatus: String {
-        let transition = "Przejście DJ • 6 s"
-        switch model.audioPlayer.repeatMode {
-        case .off:
-            return transition
-        case .all:
-            return "Powtarzanie kolejki • \(transition)"
-        case .one:
-            return "Powtarzanie utworu • \(transition)"
+        .onAppear { seekValue = player.currentTime }
+        .onReceive(player.$currentTime) { time in
+            if !isSeeking {
+                seekValue = time
+            }
         }
     }
 
-    private func timeString(_ seconds: TimeInterval) -> String {
-        guard seconds.isFinite, seconds >= 0 else { return "0:00" }
-        let whole = Int(seconds)
-        return "\(whole / 60):\(String(format: "%02d", whole % 60))"
+    private func controlButton(
+        _ symbol: String,
+        active: Bool = false,
+        size: CGFloat = 20,
+        label: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(active ? MixTheme.green : .white)
+                .frame(width: 44, height: 44)
+        }
+        .disabled(model.currentTrack == nil)
+        .accessibilityLabel(label)
     }
 }
